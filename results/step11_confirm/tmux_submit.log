@@ -1,0 +1,17 @@
+=== Submitting Step 11 Confirmation Job ===
+2026-12-23T06:16:43+09:00
+--- rbudgetcheck ---
+================================================
+GROUP             REMAIN    ESTIMATE     INITIAL
+================================================
+SFC               989.56        0.00     1000.00
+--- git HEAD ---
+937d5b07d35bf9a05ffa85fb7cf3f0c1110413f1
+--- qsub ---
+SUBMITTED_JOBID=72159.pbs
+    Job_Name = astrolabe_s11_conf
+    job_state = Q
+    queue = gen
+    Resource_List.place = group=host
+    Resource_List.select = 4:ncpus=24:mem=124gb:ngpus=1
+    Resource_List.walltime = 00:30:00

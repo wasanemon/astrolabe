@@ -1,0 +1,21 @@
+#FLAGS_clocks_per_us:	3700
+#FLAGS_epoch_time:	40
+#FLAGS_extime:		10
+#FLAGS_thread_num:	48
+#FLAGS_ycsb_max_ope:	10
+#FLAGS_ycsb_rmw:	1
+#FLAGS_ycsb_rratio:	50
+#FLAGS_ycsb_tuple_num:	1000000
+#FLAGS_ycsb_zipf_skew:	0.9
+#ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SLEEP_READ_PHASE 0: VAL_SIZE 4: WAL 0
+actual_extime:	10
+success_forwarding_:	0
+abort_counts_:	2009234
+batch_abort_counts_:	0
+commit_counts_:	4294458
+batch_commit_counts_:	0
+maxrss:	596972 kB
+abort_rate:	0.3187
+batch_abort_rate:	-nan
+latency[ns]:	111772.1711
+throughput[tps]:	429445

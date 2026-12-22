@@ -1,0 +1,568 @@
+commit 201cfbd63c4066ad6e978d5a92eadc89fb62d85b
+Author: wasanemon <miyayu@keio.jp>
+Date:   Wed Dec 23 00:27:35 2026 +0900
+
+    Step 3: Add compile-time-gated CCBENCH_TRACE execution trace output
+
+diff --git a/cc/silo/util.cc b/cc/silo/util.cc
+index 26bf60f..188c1b8 100644
+--- a/cc/silo/util.cc
++++ b/cc/silo/util.cc
+@@ -167,7 +167,8 @@ void ShowOptParameters() {
+        << ": NO_WAIT_LOCKING_IN_VALIDATION " << NO_WAIT_LOCKING_IN_VALIDATION
+        << ": PARTITION_TABLE " << PARTITION_TABLE << ": PROCEDURE_SORT "
+        << PROCEDURE_SORT << ": SLEEP_READ_PHASE " << SLEEP_READ_PHASE
+-       << ": VAL_SIZE " << VAL_SIZE << ": WAL " << WAL
++       << ": VAL_SIZE " << VAL_SIZE << ": WAL " << WAL << ": CCBENCH_TRACE "
++       << CCBENCH_TRACE
+ #ifdef INSERT_READ_DELAY_MS
+        << ": INSERT_READ_DELAY_MS " << INSERT_READ_DELAY_MS
+ #endif
+diff --git a/cc/silo/ycsb_silo.cc b/cc/silo/ycsb_silo.cc
+index e40ea23..259530e 100644
+--- a/cc/silo/ycsb_silo.cc
++++ b/cc/silo/ycsb_silo.cc
+@@ -1,5 +1,14 @@
+ #include <fcntl.h>
+ 
++#if CCBENCH_TRACE
++#include <charconv>
++#include <cstdint>
++#include <filesystem>
++#include <fstream>
++#include <string>
++#include <system_error>
++#endif
++
+ #define GLOBAL_VALUE_DEFINE
+ 
+ #include "include/atomic_tool.hh"
+@@ -21,6 +30,174 @@
+ 
+ using namespace std;
+ 
++#if CCBENCH_TRACE
++namespace {
++
++// Execution trace dump for the external checker (checker/check_trace).
++// Runs on the main thread after every worker has joined, so the trace
++// buffers and the database are quiescent. The file formats are fixed by
++// the checker; do not change them without changing the checker.
++
++/// Output file that buffers its text in memory and terminates the process
++/// on any I/O failure.
++class TraceFile {
++public:
++  explicit TraceFile(const std::filesystem::path& path)
++      : path_(path), ofs_(path, std::ios::out | std::ios::trunc) {
++    if (!ofs_) fail("cannot open");
++    buf_.reserve(kFlushSize + 4096);
++  }
++
++  void put(std::string_view s) { buf_.append(s); }
++  void put(char c) { buf_.push_back(c); }
++  void put(std::uint64_t v) {
++    char digits[20]; // the largest uint64_t has 20 decimal digits.
++    const auto res = std::to_chars(digits, digits + sizeof(digits), v);
++    buf_.append(digits, res.ptr);
++  }
++  /// Call at a line boundary: writes the buffer out once it is large.
++  void flushIfLarge() {
++    if (buf_.size() >= kFlushSize) flush();
++  }
++
++  void close() {
++    flush();
++    ofs_.close();
++    if (!ofs_) fail("cannot close");
++  }
++
++private:
++  static constexpr std::size_t kFlushSize = std::size_t{1} << 20;
++
++  void flush() {
++    ofs_.write(buf_.data(), static_cast<std::streamsize>(buf_.size()));
++    if (!ofs_) fail("cannot write");
++    buf_.clear();
++  }
++
++  [[noreturn]] void fail(const char* what) {
++    cout << "trace output: " << what << " " << path_.string() << endl;
++    ERR;
++  }
++
++  std::filesystem::path path_;
++  std::ofstream ofs_;
++  std::string buf_;
++};
++
++/// meta.tsv: `key\tvalue` lines describing the run.
++void writeTraceMeta(const std::filesystem::path& dir) {
++  TraceFile f(dir / "meta.tsv");
++  f.put("tuple_num\t");
++  f.put(std::uint64_t{FLAGS_ycsb_tuple_num});
++  f.put("\nthread_num\t");
++  f.put(std::uint64_t{TotalThreadNum});
++  f.put("\nmax_ope\t");
++  f.put(std::uint64_t{FLAGS_ycsb_max_ope});
++  f.put("\nhot_workload\t");
++  f.put(FLAGS_ycsb_hot_workload ? '1' : '0');
++  f.put("\nhot_num\t");
++  f.put(std::uint64_t{FLAGS_ycsb_hot_num});
++  f.put("\nhot_pos\t");
++  f.put(FLAGS_ycsb_hot_pos);
++  f.put("\nhot_ronly_ratio\t");
++  f.put(std::uint64_t{FLAGS_ycsb_hot_ronly_ratio});
++  f.put('\n');
++  f.close();
++}
++
++/// thread_<thid>.tsv: every attempt of one worker, in execution order.
++/// An empty file is written for a worker without any attempt.
++void writeTraceThread(const std::filesystem::path& dir, std::size_t thid) {
++  const YcsbTraceBuffer& buf = YcsbTraceBuffers[thid];
++  TraceFile f(dir / ("thread_" + std::to_string(thid) + ".tsv"));
++  std::size_t op_idx = 0;
++  for (const YcsbTraceAttempt& attempt : buf.attempts_) {
++    f.put("TX\t");
++    f.put(attempt.attempt_id_);
++    f.put('\t');
++    f.put(attempt.status_);
++    f.put('\t');
++    f.put(std::uint64_t{attempt.op_count_});
++    f.put('\n');
++    for (std::uint32_t i = 0; i < attempt.op_count_; ++i) {
++      const YcsbTraceOp& op = buf.ops_[op_idx++];
++      f.put("OP\t");
++      f.put(op.kind_);
++      f.put('\t');
++      f.put(op.key_);
++      f.put('\t');
++      f.put(op.read_val_);
++      f.put('\t');
++      f.put(op.read_writer_id_);
++      f.put('\t');
++      f.put(op.write_val_);
++      f.put('\t');
++      f.put(op.write_writer_id_);
++      f.put('\n');
++    }
++    f.flushIfLarge();
++  }
++  // Every operation belongs to an attempt that was closed with 'C' or 'A'.
++  if (op_idx != buf.ops_.size()) {
++    cout << "trace output: thread " << thid << " has " << buf.ops_.size()
++         << " recorded operations but its attempts cover " << op_idx << "."
++         << endl;
++    ERR;
++  }
++  f.close();
++}
++
++/// final_db.tsv: `<key>\t<final_val>\t<final_writer_id>` for every key,
++/// read from the index after the run.
++void writeTraceFinalDb(const std::filesystem::path& dir) {
++#if MASSTREE_USE
++  // The main thread has not used the index yet.
++  MasstreeWrapper<Tuple>::thread_init(int(TotalThreadNum));
++#endif
++  TraceFile f(dir / "final_db.tsv");
++  for (std::uint64_t k = 0; k < FLAGS_ycsb_tuple_num; ++k) {
++    SimpleKey<8> key;
++    YCSB::CreateKey(k, key.ptr());
++    Tuple* tuple = Masstrees[get_storage(Storage::YCSB)].get_value(key.view());
++    if (tuple == nullptr) {
++      cout << "trace output: key " << k << " is not in the database." << endl;
++      ERR;
++    }
++    const YCSB& row = tuple->body_.get_value().cast_to<YCSB>();
++    f.put(k);
++    f.put('\t');
++    f.put(ycsbTraceCounter(row.val_));
++    f.put('\t');
++    f.put(row.trace_writer_id_);
++    f.put('\n');
++    f.flushIfLarge();
++  }
++  f.close();
++}
++
++/// Writes meta.tsv, thread_<thid>.tsv for every worker and final_db.tsv
++/// under `FLAGS_ycsb_trace_dir`, creating the directory if needed.
++void writeTrace() {
++  const std::filesystem::path dir(FLAGS_ycsb_trace_dir);
++  std::error_code ec;
++  std::filesystem::create_directories(dir, ec);
++  if (ec || !std::filesystem::is_directory(dir)) {
++    cout << "trace output: cannot create directory " << dir.string() << ": "
++         << ec.message() << endl;
++    ERR;
++  }
++
++  writeTraceMeta(dir);
++  for (std::size_t thid = 0; thid < TotalThreadNum; ++thid) {
++    writeTraceThread(dir, thid);
++  }
++  writeTraceFinalDb(dir);
++}
++
++} // namespace
++#endif // CCBENCH_TRACE
++
+ int main(int argc, char* argv[]) try {
+   gflags::SetUsageMessage("YCSB Silo benchmark.");
+   gflags::ParseCommandLineFlags(&argc, &argv, true);
+@@ -39,6 +216,11 @@ int main(int argc, char* argv[]) try {
+     opts.display_per_tx = true;
+   }
+ 
++#if CCBENCH_TRACE
++  // One trace buffer per worker; the workers only append to their own.
++  if (!FLAGS_ycsb_trace_dir.empty()) ycsbTraceInit(TotalThreadNum);
++#endif
++
+   ccbench::run<TxExecutor, TransactionStatus, YcsbWorkload>(
+       TotalThreadNum, opts,
+       // make_tx: silo-style, backoff is built into the executor when
+@@ -69,5 +251,10 @@ int main(int argc, char* argv[]) try {
+         if (thid == 0) trans.epoch_timer_start = rdtscp();
+       });
+ 
++#if CCBENCH_TRACE
++  // All workers have joined: dump the trace for checker/check_trace.
++  if (!FLAGS_ycsb_trace_dir.empty()) writeTrace();
++#endif
++
+   return 0;
+ } catch (const bad_alloc&) { ERR; }
+diff --git a/cmake/Options.cmake b/cmake/Options.cmake
+index 842c1bf..8047105 100644
+--- a/cmake/Options.cmake
++++ b/cmake/Options.cmake
+@@ -16,6 +16,10 @@ set(CCBENCH_BACK_OFF      1 CACHE STRING "exponential backoff on abort")
+ set(CCBENCH_KEY_SIZE      8 CACHE STRING "key size in bytes (YCSB)")
+ set(CCBENCH_MASSTREE_USE  1 CACHE STRING "use Masstree as the index")
+ set(CCBENCH_VAL_SIZE      4 CACHE STRING "value size in bytes (YCSB)")
++# Correctness-check builds only. With 0 (the default, used for every
++# performance measurement) no trace field, branch, flag or I/O code is
++# compiled in; see `#if CCBENCH_TRACE` in include/ycsb.hh.
++set(CCBENCH_TRACE 0 CACHE STRING "enable execution trace output for correctness checker")
+ 
+ # ----- multi-protocol (used by 2+ protocols) -----
+ set(CCBENCH_KEY_SORT                       0 CACHE STRING "")
+@@ -60,6 +64,7 @@ function(ccbench_universal_definitions out_var)
+     KEY_SIZE=${CCBENCH_KEY_SIZE}
+     MASSTREE_USE=${CCBENCH_MASSTREE_USE}
+     VAL_SIZE=${CCBENCH_VAL_SIZE}
++    CCBENCH_TRACE=${CCBENCH_TRACE}
+     PARENT_SCOPE)
+ endfunction()
+ 
+diff --git a/include/ycsb.hh b/include/ycsb.hh
+index a4c773a..9161caf 100644
+--- a/include/ycsb.hh
++++ b/include/ycsb.hh
+@@ -21,6 +21,12 @@
+ 
+ #include "gflags/gflags.h"
+ 
++// Execution trace output for the external correctness checker
++// (checker/check_trace). Compile-time switch, 0 by default (see
++// cmake/Options.cmake). Everything trace related in this file sits inside
++// `#if CCBENCH_TRACE`, so a measurement build (CCBENCH_TRACE=0) carries no
++// trace field, branch, flag or I/O code.
++
+ #ifdef GLOBAL_VALUE_DEFINE
+ DEFINE_bool(ycsb_rmw, false,
+             "True means read modify write, false means blind write.");
+@@ -37,6 +43,11 @@ DEFINE_string(ycsb_hot_pos, "head",
+ DEFINE_uint64(ycsb_hot_ronly_ratio, 50,
+               "Percentage (0..100) of transactions that only read the hot "
+               "row.");
++#if CCBENCH_TRACE
++DEFINE_string(ycsb_trace_dir, "",
++              "Directory path to write execution trace TSV files when "
++              "non-empty.");
++#endif
+ #else
+ DECLARE_bool(ycsb_rmw);
+ DECLARE_uint64(ycsb_max_ope);
+@@ -47,6 +58,9 @@ DECLARE_bool(ycsb_hot_workload);
+ DECLARE_uint64(ycsb_hot_num);
+ DECLARE_string(ycsb_hot_pos);
+ DECLARE_uint64(ycsb_hot_ronly_ratio);
++#if CCBENCH_TRACE
++DECLARE_string(ycsb_trace_dir);
++#endif
+ #endif
+ 
+ enum class Storage : std::uint32_t {
+@@ -66,6 +80,12 @@ enum class TxType : std::uint32_t {
+ struct YCSB {
+   alignas(CACHE_LINE_SIZE) std::uint64_t id_;
+   char val_[VAL_SIZE];
++#if CCBENCH_TRACE
++  // Attempt id of the transaction attempt that wrote this version of the
++  // row; 0 is reserved for the initial database state. It is part of the
++  // value, so it is read and installed atomically together with `val_`.
++  std::uint64_t trace_writer_id_;
++#endif
+ 
+   //Primary Key: key_
+   //key size is 8 bytes.
+@@ -229,18 +249,116 @@ inline void ycsbIncrementValue(char (&dst)[N], const char (&src)[N]) {
+   }
+ }
+ 
++#if CCBENCH_TRACE
++/**
++ * In-memory execution trace of the hot/cold extended workload, dumped
++ * after the run for the external checker (checker/check_trace).
++ *
++ * The trace is a record of what the workload observed and wrote; the
++ * checker inspects that record. It is evidence about one execution, not a
++ * proof that the protocol is serializable.
++ */
++
++/// One completed operation of a transaction attempt.
++struct YcsbTraceOp {
++  std::uint64_t key_;
++  std::uint64_t read_val_;        // counter read from the row.
++  std::uint64_t read_writer_id_;  // attempt that wrote the version read.
++  std::uint64_t write_val_;       // counter written; 0 for READ.
++  std::uint64_t write_writer_id_; // this attempt's id; 0 for READ.
++  char kind_;                     // 'R' = READ, 'W' = READ_MODIFY_WRITE.
++};
++
++/// Header of one transaction attempt (one `tx.begin()`).
++struct YcsbTraceAttempt {
++  std::uint64_t attempt_id_;
++  std::uint32_t op_count_; // number of completed operations.
++  char status_;            // 'C' = committed, 'A' = aborted.
++};
++
++/**
++ * Trace buffer owned by one worker thread. Workers only append to their
++ * own buffer while the benchmark runs; the files are written after every
++ * worker has joined. Cache-line aligned so that neighbouring threads'
++ * buffers do not false-share.
++ */
++struct alignas(CACHE_LINE_SIZE) YcsbTraceBuffer {
++  std::vector<YcsbTraceAttempt> attempts_;
++  // Operations of all attempts, concatenated in `attempts_` order.
++  std::vector<YcsbTraceOp> ops_;
++  // Thread-local attempt sequence number (1, 2, 3, ...).
++  std::uint64_t local_seq_ = 0;
++  // Index in `ops_` where the operations of the current attempt start.
++  std::size_t attempt_ops_begin_ = 0;
++
++  /**
++   * Starts a new attempt and returns its id. The id is > 0 and unique
++   * over all threads and attempts without any shared counter, so tracing
++   * adds no inter-thread interaction.
++   */
++  std::uint64_t beginAttempt(std::size_t thid) {
++    attempt_ops_begin_ = ops_.size();
++    return ((static_cast<std::uint64_t>(thid) + 1ULL) << 48) | (++local_seq_);
++  }
++
++  /// Closes the current attempt with the operations appended since
++  /// beginAttempt().
++  void endAttempt(std::uint64_t attempt_id, char status) {
++    attempts_.push_back(
++        {attempt_id,
++         static_cast<std::uint32_t>(ops_.size() - attempt_ops_begin_),
++         status});
++  }
++};
++
++/// Per-thread trace buffers, indexed by thread id. Sized by
++/// ycsbTraceInit() before the workers start, never resized afterwards.
++inline std::vector<YcsbTraceBuffer> YcsbTraceBuffers;
++
++/// Allocates one trace buffer per worker thread. Must be called before
++/// the workers start when `FLAGS_ycsb_trace_dir` is non-empty.
++inline void ycsbTraceInit(std::size_t thread_num) {
++  YcsbTraceBuffers.clear();
++  YcsbTraceBuffers.resize(thread_num);
++}
++
++/// Counter stored in the leading 8 bytes of a value (0 if the value is
++/// shorter, which validateTraceParameter() rejects before any trace).
++template <std::size_t N>
++inline std::uint64_t ycsbTraceCounter([[maybe_unused]] const char (&val)[N]) {
++  std::uint64_t counter = 0;
++  if constexpr (N >= sizeof(std::uint64_t)) {
++    std::memcpy(&counter, val, sizeof(counter));
++  }
++  return counter;
++}
++#endif // CCBENCH_TRACE
++
+ class YcsbWorkload {
+ public:
+   Xoroshiro128Plus rnd_;
+   FastZipf zipf_;
+   // Cached `FLAGS_ycsb_hot_pos == "tail"` (hot/cold extended workload only).
+   bool hot_at_tail_ = false;
++#if CCBENCH_TRACE
++  // Cached `!FLAGS_ycsb_trace_dir.empty()`.
++  bool trace_enabled_ = false;
++#endif
+ 
+   YcsbWorkload() {
+     rnd_.init();
+     FastZipf zipf(&rnd_, FLAGS_ycsb_zipf_skew, FLAGS_ycsb_tuple_num);
+     zipf_ = zipf;
+     hot_at_tail_ = FLAGS_ycsb_hot_workload && FLAGS_ycsb_hot_pos == "tail";
++#if CCBENCH_TRACE
++    trace_enabled_ = !FLAGS_ycsb_trace_dir.empty();
++    if (trace_enabled_ && YcsbTraceBuffers.empty()) {
++      cout << "FLAGS_ycsb_trace_dir is set, but this binary did not call "
++              "ycsbTraceInit(): trace output is not supported by it."
++           << endl;
++      ERR;
++    }
++#endif
+   }
+ 
+   /**
+@@ -280,6 +398,28 @@ public:
+     }
+   }
+ 
++#if CCBENCH_TRACE
++  /**
++   * Checks the preconditions of the execution trace and terminates the
++   * process if they do not hold. No-op when `FLAGS_ycsb_trace_dir` is
++   * empty. Called from makeDB(), i.e. before any worker is constructed.
++   */
++  static void validateTraceParameter() {
++    if (FLAGS_ycsb_trace_dir.empty()) return;
++
++    if (!FLAGS_ycsb_hot_workload) {
++      cout << "FLAGS_ycsb_trace_dir requires -ycsb_hot_workload=true." << endl;
++      ERR;
++    }
++    if (static_cast<std::size_t>(VAL_SIZE) < sizeof(std::uint64_t)) {
++      cout << "FLAGS_ycsb_trace_dir requires VAL_SIZE >= 8 (build with "
++              "-DCCBENCH_VAL_SIZE=8 or larger)."
++           << endl;
++      ERR;
++    }
++  }
++#endif
++
+   /**
+    * One transaction of the hot/cold extended workload
+    * (`FLAGS_ycsb_hot_workload`).
+@@ -307,6 +447,14 @@ public:
+       if (loadAcquire(tx.quit_)) return;
+ 
+       tx.begin();
++#if CCBENCH_TRACE
++      // One attempt per tx.begin(): a retry gets a new attempt id.
++      // `attempt_id` stays 0 when tracing is disabled at run time.
++      YcsbTraceBuffer* const trace =
++          trace_enabled_ ? &YcsbTraceBuffers[tx.thid_] : nullptr;
++      const std::uint64_t attempt_id =
++          trace != nullptr ? trace->beginAttempt(tx.thid_) : 0;
++#endif
+       SimpleKey<8> key[tx.pro_set_.size()];
+       HeapObject obj[tx.pro_set_.size()];
+       bool aborted = false;
+@@ -320,20 +468,47 @@ public:
+           break;
+         }
+         YCSB& old_tuple = body->get_value().cast_to<YCSB>();
++#if CCBENCH_TRACE
++        YcsbTraceOp trace_op{};
++        if (trace != nullptr) {
++          trace_op.key_ = pro.key_;
++          trace_op.read_val_ = ycsbTraceCounter(old_tuple.val_);
++          trace_op.read_writer_id_ = old_tuple.trace_writer_id_;
++        }
++#endif
+         if (pro.ope_ == Ope::READ) {
+           // Touch the value so the read is not optimized away.
+           [[maybe_unused]] YCSB& t = old_tuple;
++#if CCBENCH_TRACE
++          if (trace != nullptr) {
++            trace_op.kind_ = 'R';
++            trace->ops_.push_back(trace_op);
++          }
++#endif
+         } else if (pro.ope_ == Ope::READ_MODIFY_WRITE) {
+           obj[i].template allocate<YCSB>();
+           YCSB& new_tuple = obj[i].ref();
+           new_tuple.id_ = old_tuple.id_;
+           ycsbIncrementValue(new_tuple.val_, old_tuple.val_);
++#if CCBENCH_TRACE
++          // Stamp the new version with its writer, and record what is
++          // actually handed to tx.update() (`new_tuple` is moved from below).
++          new_tuple.trace_writer_id_ = attempt_id;
++          if (trace != nullptr) {
++            trace_op.kind_ = 'W';
++            trace_op.write_val_ = ycsbTraceCounter(new_tuple.val_);
++            trace_op.write_writer_id_ = new_tuple.trace_writer_id_;
++          }
++#endif
+           stat = tx.update(Storage::YCSB, key[i].view(),
+                            TupleBody(key[i].view(), std::move(obj[i])));
+           if (tx.status_ == TransactionStatus::aborted || stat != Status::OK) {
+             aborted = true;
+             break;
+           }
++#if CCBENCH_TRACE
++          if (trace != nullptr) trace->ops_.push_back(trace_op);
++#endif
+         } else {
+           ERR;
+         }
+@@ -342,6 +517,9 @@ public:
+ 
+       if (aborted) {
+         tx.abort();
++#if CCBENCH_TRACE
++        if (trace != nullptr) trace->endAttempt(attempt_id, 'A');
++#endif
+         ++tx.result_->local_abort_counts_;
+         ++tx.result_->local_abort_counts_per_tx_[tx_type];
+ #if ADD_ANALYSIS
+@@ -352,10 +530,16 @@ public:
+ 
+       if (!tx.commit()) {
+         tx.abort();
++#if CCBENCH_TRACE
++        if (trace != nullptr) trace->endAttempt(attempt_id, 'A');
++#endif
+         ++tx.result_->local_abort_counts_;
+         ++tx.result_->local_abort_counts_per_tx_[tx_type];
+         continue;
+       }
++#if CCBENCH_TRACE
++      if (trace != nullptr) trace->endAttempt(attempt_id, 'C');
++#endif
+       storeRelease(tx.result_->local_commit_counts_,
+                    loadAcquire(tx.result_->local_commit_counts_) + 1);
+       ++tx.result_->local_commit_counts_per_tx_[tx_type];
+@@ -459,6 +643,9 @@ public:
+       YCSB& ycsb_tuple = obj.ref();
+       ycsb_tuple.id_ = i;
+       std::memset(ycsb_tuple.val_, 0, VAL_SIZE);
++#if CCBENCH_TRACE
++      ycsb_tuple.trace_writer_id_ = 0;
++#endif
+       Tuple* tmp = new Tuple();
+       tmp->init(thid, TupleBody(key.view(), std::move(obj)), p);
+       Masstrees[get_storage(Storage::YCSB)].insert_value(key.view(), tmp);
+@@ -470,6 +657,9 @@ public:
+   template <typename Tuple, typename Param>
+   static void makeDB(Param* p) {
+     validateHotWorkloadParameter();
++#if CCBENCH_TRACE
++    validateTraceParameter();
++#endif
+ 
+     size_t maxthread = decideParallelBuildNumber(FLAGS_ycsb_tuple_num);
+ 

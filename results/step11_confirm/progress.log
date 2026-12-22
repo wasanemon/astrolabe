@@ -1,0 +1,22 @@
+=== STEP 11 CONFIRMATION EXPERIMENTS (11a & 11b) ===
+2026-12-23T06:16:47+09:00
+PBS_JOBID=72159.pbs
+HOSTNAME=a02
+      4 a02
+CALIBRATED_CLOCKS_PER_US=3700
+All 4 Step 11 binaries built and symbol-audited.
+[2026-12-23T06:17:31+0900] Starting 11-a (40 runs): cache reuse vs cold reroll on head, ope=32, ronly=0%, hot in {1, 8}
+[2026-12-23T06:18:55+0900] [11a rep 1/5 done] seq=8/40 elapsed=1.4m
+[2026-12-23T06:20:19+0900] [11a rep 2/5 done] seq=16/40 elapsed=2.8m
+[2026-12-23T06:21:42+0900] [11a rep 3/5 done] seq=24/40 elapsed=4.2m
+[2026-12-23T06:23:06+0900] [11a rep 4/5 done] seq=32/40 elapsed=5.6m
+[2026-12-23T06:24:30+0900] [11a rep 5/5 done] seq=40/40 elapsed=7.0m
+[2026-12-23T06:24:30+0900] Starting 11-b (60 runs): A vs none with and without backoff on ope=4, ronly=0%
+[2026-12-23T06:26:36+0900] [11b rep 1/5 done] seq=12/60 elapsed=9.1m
+[2026-12-23T06:28:42+0900] [11b rep 2/5 done] seq=24/60 elapsed=11.2m
+[2026-12-23T06:30:48+0900] [11b rep 3/5 done] seq=36/60 elapsed=13.3m
+[2026-12-23T06:32:54+0900] [11b rep 4/5 done] seq=48/60 elapsed=15.4m
+[2026-12-23T06:35:00+0900] [11b rep 5/5 done] seq=60/60 elapsed=17.5m
+[2026-12-23T06:35:00+0900] All 100 Step 11 confirmation runs completed cleanly.
+=== STEP 11 JOB COMPLETED SUCCESSFULLY ===
+2026-12-23T06:35:00+09:00

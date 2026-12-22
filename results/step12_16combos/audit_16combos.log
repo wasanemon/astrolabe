@@ -1,0 +1,120 @@
+=== Step 12 Audit: All 16 Combinations of (A, B, C, D) ===
+Timestamp: 2026-12-23T06:03:44+09:00
+[none | pos=head] A=0 B=0(NOWAIT=1) C=0 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=490404 aborted_attempts=1353300 committed_writes=1959633 total_db_increase=1959633 dsg_edges=(WW:1959433,WR:3922806,RW:1963416)
+  midpoint_abort_audit: aborts_with_4_ops=0/0
+[none | pos=tail] A=0 B=0(NOWAIT=1) C=0 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=788897 aborted_attempts=958314 committed_writes=3154306 total_db_increase=3154306 dsg_edges=(WW:3154106,WR:6310749,RW:3156669)
+[D | pos=head] A=0 B=0(NOWAIT=1) C=0 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=489073 aborted_attempts=1372490 committed_writes=1956691 total_db_increase=1956691 dsg_edges=(WW:1956491,WR:3912159,RW:1955681)
+  midpoint_abort_audit: aborts_with_4_ops=0/0
+[D | pos=tail] A=0 B=0(NOWAIT=1) C=0 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=777825 aborted_attempts=945607 committed_writes=3111125 total_db_increase=3111125 dsg_edges=(WW:3110925,WR:6222182,RW:3111291)
+[C | pos=head] A=0 B=0(NOWAIT=1) C=1 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=306361 aborted_attempts=31539 committed_writes=1225226 total_db_increase=1225226 dsg_edges=(WW:1225026,WR:2450486,RW:1225475)
+[C | pos=tail] A=0 B=0(NOWAIT=1) C=1 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=338405 aborted_attempts=33755 committed_writes=1353888 total_db_increase=1353888 dsg_edges=(WW:1353688,WR:2706889,RW:1353121)
+[CD | pos=head] A=0 B=0(NOWAIT=1) C=1 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=304234 aborted_attempts=38843 committed_writes=1217248 total_db_increase=1217248 dsg_edges=(WW:1217048,WR:2433464,RW:1216408)
+[CD | pos=tail] A=0 B=0(NOWAIT=1) C=1 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=328154 aborted_attempts=27800 committed_writes=1310156 total_db_increase=1310156 dsg_edges=(WW:1309956,WR:2624838,RW:1314874)
+[B | pos=head] A=0 B=1(NOWAIT=0) C=0 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=405207 aborted_attempts=1009527 committed_writes=1620974 total_db_increase=1620974 dsg_edges=(WW:1620774,WR:3241228,RW:1620473)
+  midpoint_abort_audit: aborts_with_4_ops=0/0
+[B | pos=tail] A=0 B=1(NOWAIT=0) C=0 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=653632 aborted_attempts=785740 committed_writes=2612847 total_db_increase=2612847 dsg_edges=(WW:2612647,WR:5228684,RW:2616018)
+[BD | pos=head] A=0 B=1(NOWAIT=0) C=0 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=366446 aborted_attempts=955790 committed_writes=1467219 total_db_increase=1467219 dsg_edges=(WW:1467019,WR:2931136,RW:1464155)
+  midpoint_abort_audit: aborts_with_4_ops=0/0
+[BD | pos=tail] A=0 B=1(NOWAIT=0) C=0 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=655875 aborted_attempts=654585 committed_writes=2623676 total_db_increase=2623676 dsg_edges=(WW:2623476,WR:5246598,RW:2623125)
+[BC | pos=head] A=0 B=1(NOWAIT=0) C=1 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=307299 aborted_attempts=19064 committed_writes=1230356 total_db_increase=1230356 dsg_edges=(WW:1230156,WR:2458022,RW:1227843)
+[BC | pos=tail] A=0 B=1(NOWAIT=0) C=1 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=325506 aborted_attempts=22196 committed_writes=1302747 total_db_increase=1302747 dsg_edges=(WW:1302547,WR:2603626,RW:1301101)
+[BCD | pos=head] A=0 B=1(NOWAIT=0) C=1 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=306313 aborted_attempts=20197 committed_writes=1224217 total_db_increase=1224217 dsg_edges=(WW:1224017,WR:2450102,RW:1226056)
+[BCD | pos=tail] A=0 B=1(NOWAIT=0) C=1 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=329939 aborted_attempts=23660 committed_writes=1319119 total_db_increase=1319119 dsg_edges=(WW:1318919,WR:2639134,RW:1320213)
+[A | pos=head] A=1 B=0(NOWAIT=1) C=0 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=348568 aborted_attempts=7345563 committed_writes=1394845 total_db_increase=1394845 dsg_edges=(WW:1394645,WR:2788135,RW:1393528)
+[A | pos=tail] A=1 B=0(NOWAIT=1) C=0 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=727749 aborted_attempts=1121876 committed_writes=2912164 total_db_increase=2912164 dsg_edges=(WW:2911964,WR:5821590,RW:2909629)
+[AD | pos=head] A=1 B=0(NOWAIT=1) C=0 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=334439 aborted_attempts=7108865 committed_writes=1336981 total_db_increase=1336981 dsg_edges=(WW:1336781,WR:2675093,RW:1338352)
+[AD | pos=tail] A=1 B=0(NOWAIT=1) C=0 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=721095 aborted_attempts=1072617 committed_writes=2884099 total_db_increase=2884099 dsg_edges=(WW:2883899,WR:5768364,RW:2884462)
+[AC | pos=head] A=1 B=0(NOWAIT=1) C=1 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=284123 aborted_attempts=145056 committed_writes=1137933 total_db_increase=1137933 dsg_edges=(WW:1137733,WR:2272601,RW:1134854)
+[AC | pos=tail] A=1 B=0(NOWAIT=1) C=1 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=314184 aborted_attempts=38820 committed_writes=1256945 total_db_increase=1256945 dsg_edges=(WW:1256745,WR:2513050,RW:1256341)
+[ACD | pos=head] A=1 B=0(NOWAIT=1) C=1 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=281953 aborted_attempts=29469 committed_writes=1127345 total_db_increase=1127345 dsg_edges=(WW:1127145,WR:2255228,RW:1128086)
+[ACD | pos=tail] A=1 B=0(NOWAIT=1) C=1 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=302207 aborted_attempts=25876 committed_writes=1208536 total_db_increase=1208536 dsg_edges=(WW:1208336,WR:2417275,RW:1208936)
+[AB | pos=head] A=1 B=1(NOWAIT=0) C=0 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=357493 aborted_attempts=545102 committed_writes=1430701 total_db_increase=1430701 dsg_edges=(WW:1430501,WR:2859548,RW:1429064)
+[AB | pos=tail] A=1 B=1(NOWAIT=0) C=0 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=707891 aborted_attempts=555765 committed_writes=2831203 total_db_increase=2831203 dsg_edges=(WW:2831003,WR:5662730,RW:2831716)
+[ABD | pos=head] A=1 B=1(NOWAIT=0) C=0 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=350419 aborted_attempts=560594 committed_writes=1400421 total_db_increase=1400421 dsg_edges=(WW:1400221,WR:2802940,RW:1402728)
+[ABD | pos=tail] A=1 B=1(NOWAIT=0) C=0 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=700860 aborted_attempts=538448 committed_writes=2802459 total_db_increase=2802459 dsg_edges=(WW:2802259,WR:5606495,RW:2804210)
+[ABC | pos=head] A=1 B=1(NOWAIT=0) C=1 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=288895 aborted_attempts=17267 committed_writes=1154499 total_db_increase=1154499 dsg_edges=(WW:1154299,WR:2310754,RW:1156475)
+[ABC | pos=tail] A=1 B=1(NOWAIT=0) C=1 D=0
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=331477 aborted_attempts=22254 committed_writes=1326775 total_db_increase=1326775 dsg_edges=(WW:1326575,WR:2651434,RW:1324843)
+[ABCD | pos=head] A=1 B=1(NOWAIT=0) C=1 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=292033 aborted_attempts=14162 committed_writes=1167462 total_db_increase=1167462 dsg_edges=(WW:1167262,WR:2335841,RW:1168617)
+[ABCD | pos=tail] A=1 B=1(NOWAIT=0) C=1 D=1
+  opts: #ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 1: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SILO_EARLY_VALIDATION 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+  check: [CHECK PASS] No violations found. committed_txs=323925 aborted_attempts=16499 committed_writes=1294827 total_db_increase=1294827 dsg_edges=(WW:1294627,WR:2591029,RW:1296333)
+
+=== Debug+ASan check on ABCD (head & tail) ===
+[Debug+ASan ABCD | pos=head] [CHECK PASS] No violations found. committed_txs=16655 aborted_attempts=9957 committed_writes=66490 total_db_increase=66490 dsg_edges=(WW:66290,WR:132822,RW:66546)
+[Debug+ASan ABCD | pos=tail] [CHECK PASS] No violations found. committed_txs=31576 aborted_attempts=10334 committed_writes=126028 total_db_increase=126028 dsg_edges=(WW:125828,WR:252209,RW:126393)
+
+=== Performance Binary Cleanliness Audit (CCBENCH_TRACE=0) ===
+[Perf build C=0] trace_symbols=0 backoff_call_symbols=0
+[Perf build C=1] trace_symbols=0 backoff_call_symbols=0
+
+SUMMARY: 32/32 16-combo Release trace checks + 2 ASan checks passed with 0 violations.
+D=0: commits=0, aborted_attempts_by_op_count={}
+D=1: commits=0, aborted_attempts_by_op_count={}
+
+=== Midpoint Early Validation Firing Audit (head, max_ope=32 -> midpoint=16, hot=1, ronly=50%) ===
+  none (A=0,D=0): commits=92984, aborts_by_op_count={0: 1, 17: 1, 28: 1, 30: 1, 32: 317728}, mid16_aborts(hot_writer=0, hot_reader=0)
+  D    (A=0,D=1): commits=96434, aborts_by_op_count={1: 1, 2: 1, 3: 1, 16: 41605, 27: 1, 30: 1, 31: 1, 32: 294293}, mid16_aborts(hot_writer=0, hot_reader=41605)
+  A    (A=1,D=0): commits=66800, aborts_by_op_count={0: 2494484, 7: 1, 9: 1, 13: 1, 17: 1, 18: 1, 20: 1, 21: 1, 23: 1, 32: 179416}, mid16_aborts(hot_writer=0, hot_reader=0)
+  AD   (A=1,D=1): commits=65032, aborts_by_op_count={0: 3019842, 7: 1, 12: 1, 14: 1, 16: 1436, 32: 178191}, mid16_aborts(hot_writer=0, hot_reader=1436)

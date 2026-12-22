@@ -1,0 +1,27 @@
+=== Binary symbol check on CCBENCH_TRACE=0, BACK_OFF=0 ===
+matched_forbidden_symbols=NONE
+=== 4-variant check_trace on high contention (tuple_num=200, ops=32, hot=8, ronly=50%, 16 threads) ===
+--- Variant: none ---
+#ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+abort_counts_:	638612
+commit_counts_:	74929
+abort_rate:	0.8950
+[CHECK PASS] No violations found. committed_txs=74929 aborted_attempts=638612 committed_writes=1200224 total_db_increase=1200224 dsg_edges=(WW:1200024,WR:2397277,RW:1197316)
+--- Variant: A ---
+#ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+abort_counts_:	30309668
+commit_counts_:	58865
+abort_rate:	0.9981
+[CHECK PASS] No violations found. committed_txs=58865 aborted_attempts=30309668 committed_writes=940950 total_db_increase=940950 dsg_edges=(WW:940750,WR:1883306,RW:942547)
+--- Variant: B ---
+#ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+abort_counts_:	491576
+commit_counts_:	60650
+abort_rate:	0.8902
+[CHECK PASS] No violations found. committed_txs=60650 aborted_attempts=491576 committed_writes=970238 total_db_increase=970238 dsg_edges=(WW:970038,WR:1940391,RW:970331)
+--- Variant: AB ---
+#ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 1: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 1
+abort_counts_:	353698
+commit_counts_:	59080
+abort_rate:	0.8569
+[CHECK PASS] No violations found. committed_txs=59080 aborted_attempts=353698 committed_writes=943696 total_db_increase=943696 dsg_edges=(WW:943496,WR:1890142,RW:946621)

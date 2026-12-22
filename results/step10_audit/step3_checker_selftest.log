@@ -1,0 +1,7 @@
+[SELF-TEST OK] 1_valid_serializable: [CHECK PASS] No violations found. committed_txs=3 aborted_attempts=1 committed_writes=4 total_db_increase=4 dsg_edges=(WW:1,WR:3,RW:1)
+[SELF-TEST OK] 2_dirty_read_aborted: [VIOLATION:DIRTY_READ_FROM_ABORTED_TX] Committed TX 201 on key 0 read value written by ABORTED TX 999
+[SELF-TEST OK] 3_torn_read: [VIOLATION:TORN_READ_VALUE_MISMATCH] Committed TX 201 on key 0 read val=7 attributed to TX 101, which did not write that value to that key
+[SELF-TEST OK] 4_lost_update_sum_mismatch: [VIOLATION:SUM_MISMATCH] Total DB value increase (1) != total committed writes (2)
+[SELF-TEST OK] 5_write_skew_cycle: [VIOLATION:SERIALIZABILITY_CYCLE] 2 committed TXs involved in DSG cycle. Example cycle: TX 101 --[RW key=0]--> TX 201 --[RW key=1]--> TX 101
+[SELF-TEST OK] 6_read_skew_cycle: [VIOLATION:SERIALIZABILITY_CYCLE] 2 committed TXs involved in DSG cycle. Example cycle: TX 101 --[WR key=1]--> TX 201 --[RW key=0]--> TX 101
+[ALL 6 CHECKER SELF-TESTS PASSED]

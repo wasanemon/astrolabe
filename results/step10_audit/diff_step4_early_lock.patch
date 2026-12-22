@@ -1,0 +1,374 @@
+commit 54c42319a2692848425a5b9949a36d6dfece769b
+Author: wasanemon <miyayu@keio.jp>
+Date:   Wed Dec 23 01:16:47 2026 +0900
+
+    Step 4: Add toggleable early hot-row write locking (SILO_EARLY_LOCK_HOT)
+
+diff --git a/cc/silo/CMakeLists.txt b/cc/silo/CMakeLists.txt
+index f28db13..e08a480 100644
+--- a/cc/silo/CMakeLists.txt
++++ b/cc/silo/CMakeLists.txt
+@@ -6,6 +6,7 @@ ccbench_add_protocol(silo
+     NO_WAIT_OF_TICTOC=${CCBENCH_NO_WAIT_OF_TICTOC}
+     PARTITION_TABLE=${CCBENCH_PARTITION_TABLE}
+     PROCEDURE_SORT=${CCBENCH_PROCEDURE_SORT}
++    SILO_EARLY_LOCK_HOT=${CCBENCH_SILO_EARLY_LOCK_HOT}
+     SLEEP_READ_PHASE=${CCBENCH_SLEEP_READ_PHASE}
+     WAL=${CCBENCH_WAL}
+     INSERT_READ_DELAY_MS=${CCBENCH_INSERT_READ_DELAY_MS}
+diff --git a/cc/silo/include/transaction.hh b/cc/silo/include/transaction.hh
+index 816f89e..5034930 100644
+--- a/cc/silo/include/transaction.hh
++++ b/cc/silo/include/transaction.hh
+@@ -42,6 +42,21 @@ public:
+   std::vector<Procedure> pro_set_;
+   std::deque<RetiredRecord> gc_records_;
+   std::unordered_map<void*, uint64_t> node_map_;
++#if SILO_EARLY_LOCK_HOT
++  /**
++   * Design change A (SILO_EARLY_LOCK_HOT): the rows whose write lock this
++   * transaction took in read_early_lock() and still holds.
++   *
++   * This list is the only record of those locks. A row is in it exactly
++   * while this transaction holds the row's lock through the early path:
++   * it enters in read_early_lock() right after the lock is taken, and it
++   * leaves in releaseEarlyLocks() (abort) or in writePhase() (commit), the
++   * only two places that give such a lock up. lockWriteSet() and both
++   * unlockWriteSet() overloads skip the rows listed here, so a lock is
++   * never taken twice by its owner and never released twice.
++   */
++  std::vector<Tuple*> early_locks_;
++#endif
+ 
+   std::vector<LogRecord> log_set_;
+   LogHeader latest_log_header_;
+@@ -110,6 +125,39 @@ public:
+ 
+   Status read_internal(Storage s, std::string_view key, Tuple* tuple);
+ 
++#if SILO_EARLY_LOCK_HOT
++  /**
++   * @brief Transaction read that takes the row's write lock first
++   * (design change A, SILO_EARLY_LOCK_HOT).
++   *
++   * Like read(), but when this is the transaction's first access to the
++   * row, it locks the row (tidword_.lock = 1) before reading the value, and
++   * keeps that lock until the transaction commits or aborts. The row is
++   * looked up through the index exactly as in read().
++   *
++   * It never waits when NO_WAIT_LOCKING_IN_VALIDATION is set: if the row is
++   * locked by another transaction, is absent, or the benchmark is quitting,
++   * it sets status_ to aborted and returns a non-OK status without holding
++   * the lock. With NO_WAIT_LOCKING_IN_VALIDATION == 0 it spins until the
++   * lock is free.
++   *
++   * If the transaction has already read or written the row, this is not a
++   * first access: it behaves exactly as read() and takes no lock.
++   *
++   * The caller must end the transaction with commit() == true or abort();
++   * abort() is what releases the lock on every failure path.
++   *
++   * Deadlock: an early lock is held for the whole transaction, and read()
++   * spins while a row is locked. Two transactions that each hold an early
++   * lock and then read() the row the other one locked would wait for each
++   * other until quit_. The hot/cold YCSB workload cannot do that, because a
++   * transaction touches exactly one hot row and cold rows are locked only
++   * inside commit(); a workload with several early-locked rows per
++   * transaction needs its own argument.
++   */
++  Status read_early_lock(Storage s, std::string_view key, TupleBody** body);
++#endif
++
+   Status scan(Storage s, std::string_view left_key, bool l_exclusive,
+               std::string_view right_key, bool r_exclusive,
+               std::vector<TupleBody*>& result);
+@@ -169,6 +217,20 @@ public:
+ 
+ private:
+   void retire_insert(WriteElement<Tuple>& element);
++
++#if SILO_EARLY_LOCK_HOT
++  /// True iff this transaction holds the lock of `tuple` through
++  /// read_early_lock() (see early_locks_).
++  bool holdsEarlyLock(const Tuple* tuple) const {
++    for (const Tuple* locked : early_locks_) {
++      if (locked == tuple) return true;
++    }
++    return false;
++  }
++
++  /// Releases every lock listed in early_locks_ and empties the list.
++  void releaseEarlyLocks();
++#endif
+ };
+ 
+ static_assert(TxExecutorLike<TxExecutor>);
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index dd11769..f9c88cc 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -1,5 +1,8 @@
+ #include <stdio.h>
+ #include <algorithm>
++#if SILO_EARLY_LOCK_HOT
++#include <cassert>
++#endif
+ #include <string>
+ 
+ #include "include/atomic_tool.hh"
+@@ -38,6 +41,14 @@ void TxExecutor::retire_insert(WriteElement<Tuple>& element) {
+ }
+ 
+ void TxExecutor::abort() {
++#if SILO_EARLY_LOCK_HOT
++  // unlockWriteSet() leaves early locks alone, so whatever made the
++  // transaction abort (a later operation, a lock or validation failure in
++  // commit(), or quit_), they are all still held here and released exactly
++  // once. Do it first: the backoff below must not run with a lock held.
++  releaseEarlyLocks();
++#endif
++
+   // remove inserted records
+   for (auto& we : write_set_) {
+     if (we.op_ == OpType::INSERT) { retire_insert(we); }
+@@ -70,6 +81,10 @@ void TxExecutor::begin() {
+   status_ = TransactionStatus::inflight;
+   max_wset_.obj_ = 0;
+   max_rset_.obj_ = 0;
++#if SILO_EARLY_LOCK_HOT
++  // The previous transaction ended with commit() or abort().
++  assert(early_locks_.empty());
++#endif
+ }
+ 
+ // TODO: enable this if we want to use
+@@ -171,6 +186,18 @@ void TxExecutor::lockWriteSet() {
+   [[maybe_unused]] retry
+       : for (auto itr = write_set_.begin(); itr != write_set_.end(); ++itr) {
+     if (itr->op_ == OpType::INSERT) continue;
++#if SILO_EARLY_LOCK_HOT
++    if (holdsEarlyLock((*itr).rcdptr_)) {
++      // This transaction locked the row in read_early_lock(): locking it
++      // again would conflict with itself. Nobody else can change the TID
++      // word while the lock is held, so the current word without its lock
++      // bit is the value the compareExchange below would have seen.
++      expected.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
++      expected.lock = 0;
++      max_wset_ = std::max(max_wset_, expected);
++      continue;
++    }
++#endif
+     expected.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
+     for (;;) {
+       if (loadAcquire(quit_)) {
+@@ -315,6 +342,88 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+   return Status::OK;
+ }
+ 
++#if SILO_EARLY_LOCK_HOT
++Status TxExecutor::read_early_lock(Storage s, std::string_view key,
++                                   TupleBody** body) {
++  // Not the first access to the row: nothing to lock, plain read().
++  if (searchWriteSet(s, key) || searchReadSet(s, key)) {
++    return read(s, key, body);
++  }
++
++#if ADD_ANALYSIS
++  std::uint64_t start = rdtscp();
++#endif
++
++  // The same index lookup as read(): the row is not found any other way.
++  Tuple* tuple = Masstrees[get_storage(s)].get_value(key);
++#if ADD_ANALYSIS
++  ++result_->local_tree_traversal_;
++#endif
++  if (tuple == nullptr) return Status::WARN_NOT_FOUND;
++
++  Tidword expected, desired;
++  expected.obj_ = loadAcquire(tuple->tidword_.obj_);
++  for (;;) {
++    if (loadAcquire(quit_)) {
++      status_ = TransactionStatus::aborted;
++      return Status::ERROR_PREEMPTIVE_ABORT;
++    }
++    // A deleted row or an uncommitted INSERT: never lock it.
++    if (expected.absent) {
++      status_ = TransactionStatus::aborted;
++      return Status::ERROR_CONCURRENT_WRITE_OR_DELETE;
++    }
++    if (expected.lock) {
++#if NO_WAIT_LOCKING_IN_VALIDATION
++      status_ = TransactionStatus::aborted;
++      return Status::ERROR_LOCK_FAILED;
++#else
++      _mm_pause();
++      expected.obj_ = loadAcquire(tuple->tidword_.obj_);
++      continue;
++#endif
++    }
++    desired = expected;
++    desired.lock = 1;
++    if (compareExchange(tuple->tidword_.obj_, expected.obj_, desired.obj_))
++      break;
++  }
++  // Every path above returned without the lock. From here the lock is held
++  // and recorded, so abort() or writePhase() releases it.
++  early_locks_.push_back(tuple);
++
++  // No writer can change the row while it is locked, so a single copy is a
++  // consistent read of the version `expected` (the TID word before the lock
++  // bit was set). The read set entry also makes any later read(), update()
++  // or scan() of this key find the row locally instead of meeting the lock.
++  read_set_.emplace_back(
++      s, key, tuple,
++      TupleBody(key, tuple->body_.get_val(), tuple->body_.get_val_align()),
++      expected);
++  *body = &(read_set_.back().body_);
++#if SLEEP_READ_PHASE
++  sleepTics(SLEEP_READ_PHASE);
++#endif
++
++#if ADD_ANALYSIS
++  result_->local_read_latency_ += rdtscp() - start;
++#endif
++  return Status::OK;
++}
++
++void TxExecutor::releaseEarlyLocks() {
++  Tidword expected, desired;
++
++  for (Tuple* tuple : early_locks_) {
++    expected.obj_ = loadAcquire(tuple->tidword_.obj_);
++    desired = expected;
++    desired.lock = 0;
++    storeRelease(tuple->tidword_.obj_, desired.obj_);
++  }
++  early_locks_.clear();
++}
++#endif // SILO_EARLY_LOCK_HOT
++
+ Status TxExecutor::scan(const Storage s, std::string_view left_key,
+                         bool l_exclusive, std::string_view right_key,
+                         bool r_exclusive, std::vector<TupleBody*>& result) {
+@@ -389,6 +498,10 @@ void TxExecutor::unlockWriteSet() {
+ 
+   for (auto itr = write_set_.begin(); itr != write_set_.end(); ++itr) {
+     if ((*itr).op_ == OpType::INSERT) continue;
++#if SILO_EARLY_LOCK_HOT
++    // Not taken by lockWriteSet(): it stays held until abort().
++    if (holdsEarlyLock((*itr).rcdptr_)) continue;
++#endif
+     expected.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
+     desired = expected;
+     desired.lock = 0;
+@@ -402,6 +515,10 @@ void TxExecutor::unlockWriteSet(
+ 
+   for (auto itr = write_set_.begin(); itr != end; ++itr) {
+     if ((*itr).op_ == OpType::INSERT) continue;
++#if SILO_EARLY_LOCK_HOT
++    // Not taken by lockWriteSet(): it stays held until abort().
++    if (holdsEarlyLock((*itr).rcdptr_)) continue;
++#endif
+     expected.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
+     desired = expected;
+     desired.lock = 0;
+@@ -442,7 +559,13 @@ bool TxExecutor::validationPhase() { // Validation Phase
+     // if (!check.latest) return false;
+ 
+     // 3
+-    if (check.lock && !searchWriteSet((*itr).storage_, (*itr).key_)) {
++    if (check.lock && !searchWriteSet((*itr).storage_, (*itr).key_)
++#if SILO_EARLY_LOCK_HOT
++        // An early lock on a row that was read but not written is this
++        // transaction's own lock, not a concurrent writer.
++        && !holdsEarlyLock((*itr).rcdptr_)
++#endif
++    ) {
+ #if ADD_ANALYSIS
+       result_->local_vali_latency_ += rdtscp() - start;
+ #endif
+@@ -582,6 +705,23 @@ void TxExecutor::writePhase() {
+   wal(maxtid.obj_);
+ #endif
+ 
++#if SILO_EARLY_LOCK_HOT
++  // The transaction can no longer abort, so every early lock is given up
++  // here. A written row is unlocked by the loop below when it stores the
++  // commit TID, like a row locked by lockWriteSet(): only forget it, since
++  // another transaction may lock it right after that store. A row that was
++  // locked but not written is unlocked now, with its TID unchanged.
++  if (!early_locks_.empty()) {
++    std::erase_if(early_locks_, [this](const Tuple* tuple) {
++      for (const auto& we : write_set_) {
++        if (we.rcdptr_ == tuple) return true;
++      }
++      return false;
++    });
++    releaseEarlyLocks();
++  }
++#endif
++
+   // write(record, commit-tid)
+   for (auto itr = write_set_.begin(); itr != write_set_.end(); ++itr) {
+     // update and unlock
+@@ -643,6 +783,10 @@ void TxExecutor::leaderWork() {
+ void TxExecutor::reconnoiter_begin() { reconnoitering_ = true; }
+ 
+ void TxExecutor::reconnoiter_end() {
++#if SILO_EARLY_LOCK_HOT
++  // The reconnoitering reads are discarded without commit() or abort().
++  releaseEarlyLocks();
++#endif
+   read_set_.clear();
+   node_map_.clear();
+   reconnoitering_ = false;
+diff --git a/cc/silo/util.cc b/cc/silo/util.cc
+index 188c1b8..1cb6315 100644
+--- a/cc/silo/util.cc
++++ b/cc/silo/util.cc
+@@ -166,7 +166,8 @@ void ShowOptParameters() {
+        << ": KEY_SIZE " << KEY_SIZE << ": MASSTREE_USE " << MASSTREE_USE
+        << ": NO_WAIT_LOCKING_IN_VALIDATION " << NO_WAIT_LOCKING_IN_VALIDATION
+        << ": PARTITION_TABLE " << PARTITION_TABLE << ": PROCEDURE_SORT "
+-       << PROCEDURE_SORT << ": SLEEP_READ_PHASE " << SLEEP_READ_PHASE
++       << PROCEDURE_SORT << ": SILO_EARLY_LOCK_HOT " << SILO_EARLY_LOCK_HOT
++       << ": SLEEP_READ_PHASE " << SLEEP_READ_PHASE
+        << ": VAL_SIZE " << VAL_SIZE << ": WAL " << WAL << ": CCBENCH_TRACE "
+        << CCBENCH_TRACE
+ #ifdef INSERT_READ_DELAY_MS
+diff --git a/cmake/Options.cmake b/cmake/Options.cmake
+index 8047105..7296abc 100644
+--- a/cmake/Options.cmake
++++ b/cmake/Options.cmake
+@@ -44,6 +44,7 @@ set(CCBENCH_PREEMPTIVE_ABORTS             1 CACHE STRING "tictoc")
+ set(CCBENCH_TIMESTAMP_HISTORY             1 CACHE STRING "tictoc")
+ set(CCBENCH_PROCEDURE_SORT                0 CACHE STRING "silo")
+ set(CCBENCH_WAL                           0 CACHE STRING "silo")
++set(CCBENCH_SILO_EARLY_LOCK_HOT 0 CACHE STRING "silo: early lock on hot row for hot-row writers (change A)")
+ set(CCBENCH_TEMPERATURE_RESET_OPT         1 CACHE STRING "mocc")
+ set(CCBENCH_WORKER1_INSERT_DELAY_RPHASE   0 CACHE STRING "cicada")
+ set(CCBENCH_SS2PL_DLR                     1 CACHE STRING "ss2pl: 0=timeout, 1=no-wait")
+diff --git a/include/ycsb.hh b/include/ycsb.hh
+index 9161caf..8f7ed41 100644
+--- a/include/ycsb.hh
++++ b/include/ycsb.hh
+@@ -462,7 +462,19 @@ public:
+       for (auto& pro : tx.pro_set_) {
+         YCSB::CreateKey(pro.key_, key[i].ptr());
+         TupleBody* body = nullptr;
++#if defined(SILO_EARLY_LOCK_HOT) && SILO_EARLY_LOCK_HOT
++        // Design change A (Silo only): the write to the hot row takes the
++        // row's write lock when it first touches the row, i.e. at this
++        // read. Reads of the hot row and every cold row operation keep the
++        // plain read().
++        Status stat =
++            (pro.ope_ == Ope::READ_MODIFY_WRITE &&
++             pro.key_ < FLAGS_ycsb_hot_num)
++                ? tx.read_early_lock(Storage::YCSB, key[i].view(), &body)
++                : tx.read(Storage::YCSB, key[i].view(), &body);
++#else
+         Status stat = tx.read(Storage::YCSB, key[i].view(), &body);
++#endif
+         if (tx.status_ == TransactionStatus::aborted || stat != Status::OK) {
+           aborted = true;
+           break;

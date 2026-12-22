@@ -1,0 +1,424 @@
+#!/bin/bash
+#PBS -N astrolabe_s8_main
+#PBS -q gen
+#PBS -l select=4:ncpus=24:mem=124gb:ngpus=1
+#PBS -l place=group=host
+#PBS -l walltime=02:45:00
+#PBS -A SFC
+#PBS -W group_list=SFC
+#PBS -j oe
+#PBS -o /work/SFC/miyayu/astrolabe/results/step8_main/pbs_job.log
+
+set -euo pipefail
+
+BASE_DIR="/work/SFC/miyayu/astrolabe"
+CCBENCH_DIR="${BASE_DIR}/ccbench"
+DEPS_SRC="${BASE_DIR}/.deps_src"
+DEPS_PREFIX="${BASE_DIR}/deps_prefix"
+MASSTREE_SIRIUS="${DEPS_SRC}/masstree_sirius"
+BUILD_ROOT="${BASE_DIR}/build_step8"
+OUT_DIR="${BASE_DIR}/results/step8_main"
+EXPECTED_SHA="54c42319a2692848425a5b9949a36d6dfece769b"
+
+mkdir -p "${OUT_DIR}/raw" "${BUILD_ROOT}"
+
+if [ -f /etc/profile.d/modules.sh ]; then
+  source /etc/profile.d/modules.sh
+fi
+module load gcc/14.2.1
+
+echo "=== STEP 8 FULL 36-CONDITION MAIN MEASUREMENT JOB ===" | tee "${OUT_DIR}/progress.log"
+date -Is | tee -a "${OUT_DIR}/progress.log"
+echo "PBS_JOBID=${PBS_JOBID:-unknown}" | tee -a "${OUT_DIR}/progress.log"
+echo "HOSTNAME=$(hostname)" | tee -a "${OUT_DIR}/progress.log"
+
+# 1. Verify exclusive single physical host (96 physical cores)
+if [ -n "${PBS_NODEFILE:-}" ] && [ -f "${PBS_NODEFILE}" ]; then
+  sort "${PBS_NODEFILE}" | uniq -c | tee -a "${OUT_DIR}/progress.log"
+  UNIQUE_HOSTS=$(sort -u "${PBS_NODEFILE}" | wc -l)
+  if [ "${UNIQUE_HOSTS}" -ne 1 ]; then
+    echo "ERROR: Expected 1 unique physical host, got ${UNIQUE_HOSTS}" >&2
+    exit 1
+  fi
+fi
+
+# 2. Verify clean measurement branch & exact audited commit
+CUR_BRANCH=$(git -C "${CCBENCH_DIR}" branch --show-current)
+CUR_SHA=$(git -C "${CCBENCH_DIR}" rev-parse HEAD)
+CUR_DIRTY=$(git -C "${CCBENCH_DIR}" status --porcelain)
+{
+  echo "CCBENCH_BRANCH=${CUR_BRANCH}"
+  echo "CCBENCH_COMMIT=${CUR_SHA}"
+  echo "CCBENCH_DIRTY=${CUR_DIRTY}"
+} | tee "${OUT_DIR}/git_info.txt"
+
+if [ "${CUR_BRANCH}" != "astrolabe-main" ] || [ "${CUR_SHA}" != "${EXPECTED_SHA}" ] || [ -n "${CUR_DIRTY}" ]; then
+  echo "ERROR: Unexpected git state on Sirius!" >&2
+  exit 1
+fi
+
+# 3. Record full machine metadata & calibrate invariant TSC
+{
+  echo "=== DATE ==="
+  date -Is
+  echo "=== PBS_JOBID ==="
+  echo "${PBS_JOBID:-unknown}"
+  echo "=== HOSTNAME ==="
+  hostname
+  uname -a
+  echo "=== COMPILER ==="
+  which g++
+  g++ --version
+  cmake --version
+  echo "=== CPUS ALLOWED ==="
+  grep -E 'Cpus_allowed' /proc/self/status || true
+  echo "=== LSCPU ==="
+  lscpu
+  echo "=== LSCPU TOPOLOGY MAP ==="
+  lscpu -p=CPU,CORE,SOCKET,NODE
+  echo "=== NUMACTL ==="
+  numactl --hardware || true
+} > "${OUT_DIR}/machine_info.txt" 2>&1
+
+cat > "${OUT_DIR}/calibrate_tsc.cc" << 'EOF'
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <thread>
+#include <x86intrin.h>
+
+int main() {
+  unsigned int aux = 0;
+  auto t0 = std::chrono::steady_clock::now();
+  uint64_t c0 = __rdtscp(&aux);
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  auto t1 = std::chrono::steady_clock::now();
+  uint64_t c1 = __rdtscp(&aux);
+  double us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+  uint64_t mhz = static_cast<uint64_t>(std::llround((c1 - c0) / us));
+  std::cout << mhz << std::endl;
+  return 0;
+}
+EOF
+g++ -O2 "${OUT_DIR}/calibrate_tsc.cc" -o "${OUT_DIR}/calibrate_tsc"
+CLOCKS_PER_US=$("${OUT_DIR}/calibrate_tsc")
+echo "CALIBRATED_CLOCKS_PER_US=${CLOCKS_PER_US}" | tee -a "${OUT_DIR}/machine_info.txt" "${OUT_DIR}/progress.log"
+
+# 4. Build the 4 measurement binaries (VAL_SIZE=8, BACK_OFF=0, CCBENCH_TRACE=0)
+export LD_LIBRARY_PATH="${DEPS_PREFIX}/lib64:${DEPS_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
+
+for cfg in "none:0:1" "A:1:1" "B:0:0" "AB:1:0"; do
+  IFS=: read -r name early nowait <<< "${cfg}"
+  bdir="${BUILD_ROOT}/${name}"
+  rm -rf "${bdir}"
+  cmake -S "${CCBENCH_DIR}" -B "${bdir}" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DENABLE_SANITIZER=OFF \
+    -DCCBENCH_CCACHE=OFF \
+    -DCMAKE_PREFIX_PATH="${DEPS_PREFIX}" \
+    -DFETCHCONTENT_SOURCE_DIR_MASSTREE="${MASSTREE_SIRIUS}" \
+    -DFETCHCONTENT_SOURCE_DIR_MIMALLOC="${DEPS_SRC}/mimalloc" \
+    -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST="${DEPS_SRC}/googletest" \
+    -DCCBENCH_VAL_SIZE=8 \
+    -DCCBENCH_BACK_OFF=0 \
+    -DCCBENCH_TRACE=0 \
+    -DCCBENCH_SILO_EARLY_LOCK_HOT="${early}" \
+    -DCCBENCH_NO_WAIT_LOCKING_IN_VALIDATION="${nowait}" \
+    > "${OUT_DIR}/cmake_${name}_cfg.log" 2>&1
+
+  cmake --build "${bdir}" --target ycsb_silo.exe -j 16 \
+    > "${OUT_DIR}/cmake_${name}_build.log" 2>&1
+
+  bin="${bdir}/cc/silo/ycsb_silo.exe"
+  bad_syms=$(nm -C "${bin}" | grep -E 'YcsbTrace|writeTrace|ycsb_trace_dir|Backoff::backoff\(' || true)
+  if [ -n "${bad_syms}" ]; then
+    echo "ERROR: Forbidden trace/backoff symbol found in ${name}: ${bad_syms}" >&2
+    exit 1
+  fi
+done
+
+echo "All 4 measurement binaries built and symbol-audited." | tee -a "${OUT_DIR}/progress.log"
+
+# 5. Execute all 36 conditions x 4 variants x 5 reps (720 runs) + reversal candidate re-measurements
+export BASE_DIR BUILD_ROOT OUT_DIR CLOCKS_PER_US CCBENCH_SHA="${CUR_SHA}"
+/usr/bin/python3.12 - << 'PYEOF'
+import csv
+import math
+import os
+import random
+import re
+import statistics
+import subprocess
+import time
+from collections import defaultdict
+from pathlib import Path
+
+job_t0 = time.monotonic()
+WALLTIME_LIMIT_SEC = 165 * 60  # 02:45:00 = 9900s
+RETEST_SAFETY_MARGIN_SEC = 300 # require >= 5 min remaining before starting a 20-run (~220s) retest condition
+
+build_root = Path(os.environ["BUILD_ROOT"])
+out_dir = Path(os.environ["OUT_DIR"])
+raw_dir = out_dir / "raw"
+prog_log = out_dir / "progress.log"
+clocks_per_us = os.environ["CLOCKS_PER_US"]
+ccbench_sha = os.environ["CCBENCH_SHA"]
+
+def log_progress(msg: str) -> None:
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    line = f"[{stamp}] {msg}"
+    print(line, flush=True)
+    with prog_log.open("a") as lf:
+        lf.write(line + "\n")
+
+bins = {
+    v: str(build_root / v / "cc" / "silo" / "ycsb_silo.exe")
+    for v in ["none", "A", "B", "AB"]
+}
+
+# Build all 36 conditions: 2 positions x 2 op counts x 3 hot counts x 3 read-only ratios
+conditions = []
+for pos in ["head", "tail"]:
+    for ope in [4, 32]:
+        for hot in [1, 8, 64]:
+            for ronly in [0, 50, 90]:
+                cid = f"pos_{pos}_ope{ope}_hot{hot}_r{ronly}"
+                conditions.append((cid, pos, ope, hot, ronly))
+
+assert len(conditions) == 36
+
+# Short 2-second warmup (not recorded)
+subprocess.run(
+    [
+        "numactl", "--interleave=0,1", bins["none"],
+        f"-clocks_per_us={clocks_per_us}",
+        "-extime=2", "-thread_num=48", "-ycsb_tuple_num=1000000",
+        "-ycsb_hot_workload=true", "-ycsb_hot_pos=head",
+        "-ycsb_max_ope=32", "-ycsb_hot_num=8", "-ycsb_hot_ronly_ratio=50",
+    ],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    check=True,
+)
+
+def parse_output(text: str) -> dict:
+    def grab(pattern: str, default: str = "") -> str:
+        m = re.search(pattern, text, re.MULTILINE)
+        return m.group(1) if m else default
+
+    m_sum = re.search(r"^\s*Summary:\s*(\d+),(\d+),(\d+),(\d+),", text, re.MULTILINE)
+    if not m_sum:
+        raise RuntimeError(f"Failed to parse per-tx Summary from output:\n{text}")
+    hw_c, hw_a, hr_c, hr_a = map(int, m_sum.groups())
+    hw_rate = f"{hw_a / (hw_c + hw_a):.6f}" if (hw_c + hw_a) > 0 else "NA"
+    hr_rate = f"{hr_a / (hr_c + hr_a):.6f}" if (hr_c + hr_a) > 0 else "NA"
+
+    return {
+        "actual_extime": grab(r"^actual_extime:\s*(\S+)"),
+        "commits": grab(r"^commit_counts_:\s*(\d+)"),
+        "aborts": grab(r"^abort_counts_:\s*(\d+)"),
+        "abort_rate": grab(r"^abort_rate:\s*(\S+)"),
+        "tps": grab(r"^throughput\[tps\]:\s*(\d+)"),
+        "opt_line": grab(r"^#ShowOptParameters\(\):\s*(.+)$"),
+        "hw_commits": hw_c,
+        "hw_aborts": hw_a,
+        "hw_abort_rate": hw_rate,
+        "hr_commits": hr_c,
+        "hr_aborts": hr_a,
+        "hr_abort_rate": hr_rate,
+    }
+
+fieldnames = [
+    "phase", "run_seq", "cond_id", "hot_pos", "max_ope", "hot_num", "hot_ronly_ratio",
+    "rep", "order_in_rep", "variant", "threads", "extime", "actual_extime",
+    "clocks_per_us", "ccbench_sha", "commits", "aborts", "abort_rate", "tps",
+    "hot_write_commits", "hot_write_aborts", "hot_write_abort_rate",
+    "hot_read_commits", "hot_read_aborts", "hot_read_abort_rate", "raw_file",
+]
+
+def run_one(writer, csv_file, phase: str, run_seq: int, cond_tuple: tuple, rep: int, ord_idx: int, var: str) -> dict:
+    cid, pos, ope, hot, ronly = cond_tuple
+    raw_name = f"{phase}_{cid}_rep{rep}_ord{ord_idx}_{var}.txt"
+    raw_path = raw_dir / raw_name
+    cmd = [
+        "numactl", "--interleave=0,1", bins[var],
+        f"-clocks_per_us={clocks_per_us}",
+        "-extime=10", "-thread_num=48", "-ycsb_tuple_num=1000000",
+        "-ycsb_hot_workload=true",
+        f"-ycsb_hot_pos={pos}",
+        f"-ycsb_max_ope={ope}",
+        f"-ycsb_hot_num={hot}",
+        f"-ycsb_hot_ronly_ratio={ronly}",
+    ]
+    proc = subprocess.run(cmd, capture_output=True, text=True, check=True)
+    full_out = proc.stdout + proc.stderr
+    raw_path.write_text(full_out)
+    parsed = parse_output(full_out)
+    if "BACK_OFF 0" not in parsed["opt_line"] or "CCBENCH_TRACE 0" not in parsed["opt_line"]:
+        raise RuntimeError(f"Invalid compile options in {raw_name}: {parsed['opt_line']}")
+    row = {
+        "phase": phase,
+        "run_seq": run_seq,
+        "cond_id": cid,
+        "hot_pos": pos,
+        "max_ope": ope,
+        "hot_num": hot,
+        "hot_ronly_ratio": ronly,
+        "rep": rep,
+        "order_in_rep": ord_idx,
+        "variant": var,
+        "threads": 48,
+        "extime": 10,
+        "actual_extime": parsed["actual_extime"],
+        "clocks_per_us": clocks_per_us,
+        "ccbench_sha": ccbench_sha,
+        "commits": parsed["commits"],
+        "aborts": parsed["aborts"],
+        "abort_rate": parsed["abort_rate"],
+        "tps": parsed["tps"],
+        "hot_write_commits": parsed["hw_commits"],
+        "hot_write_aborts": parsed["hw_aborts"],
+        "hot_write_abort_rate": parsed["hw_abort_rate"],
+        "hot_read_commits": parsed["hr_commits"],
+        "hot_read_aborts": parsed["hr_aborts"],
+        "hot_read_abort_rate": parsed["hr_abort_rate"],
+        "raw_file": f"raw/{raw_name}",
+    }
+    writer.writerow(row)
+    csv_file.flush()
+    return row
+
+# =========================================================================
+# PHASE 1: Main 36 conditions x 5 reps x 4 variants = 720 runs
+# =========================================================================
+rng = random.Random(2026122308)
+main_csv_path = out_dir / "main_runs.csv"
+main_rows = []
+run_seq = 0
+
+log_progress("Starting Phase 1: 720 main runs (36 conditions x 5 reps x 4 randomized variants)")
+with main_csv_path.open("w", newline="") as mf:
+    mwriter = csv.DictWriter(mf, fieldnames=fieldnames)
+    mwriter.writeheader()
+    for rep in range(1, 6):
+        cond_order = list(conditions)
+        rng.shuffle(cond_order)
+        for cond_tuple in cond_order:
+            var_order = ["none", "A", "B", "AB"]
+            rng.shuffle(var_order)
+            for ord_idx, var in enumerate(var_order, start=1):
+                run_seq += 1
+                row = run_one(mwriter, mf, "main", run_seq, cond_tuple, rep, ord_idx, var)
+                main_rows.append(row)
+                if run_seq % 20 == 0 or run_seq == 720:
+                    el = time.monotonic() - job_t0
+                    log_progress(
+                        f"[main {run_seq}/720] elapsed={el/60:.1f}m rep={rep} "
+                        f"{cond_tuple[0]} {var} tps={row['tps']} abort={row['abort_rate']}"
+                    )
+
+log_progress("Completed all 720 main runs cleanly.")
+
+# =========================================================================
+# PHASE 2: Pre-registered reversal candidate selection & confirmation retest
+# =========================================================================
+def t_crit_95(df: float) -> float:
+    table = {
+        4: 2.7764451051977987,
+        5: 2.5705818356363146,
+        6: 2.4469118511449692,
+        7: 2.3646242515927844,
+        8: 2.306004135204166,
+    }
+    lo = max(4, min(8, int(math.floor(df))))
+    hi = max(4, min(8, int(math.ceil(df))))
+    if lo == hi:
+        return table[lo]
+    w = df - lo
+    return table[lo] * (1.0 - w) + table[hi] * w
+
+def welch_ci(tps_w: list[float], tps_0: list[float]) -> tuple[float, float, float]:
+    x = [math.log(v) for v in tps_w]
+    y = [math.log(v) for v in tps_0]
+    delta = statistics.mean(x) - statistics.mean(y)
+    vx = statistics.variance(x)
+    vy = statistics.variance(y)
+    se2 = vx / 5.0 + vy / 5.0
+    if se2 == 0.0:
+        return delta, delta, delta
+    se = math.sqrt(se2)
+    df = (se2 * se2) / (((vx / 5.0) ** 2) / 4.0 + ((vy / 5.0) ** 2) / 4.0)
+    tc = t_crit_95(df)
+    return delta, delta - tc * se, delta + tc * se
+
+by_cv = defaultdict(list)
+for r in main_rows:
+    by_cv[(r["cond_id"], r["variant"])].append(float(r["tps"]))
+
+GAIN_THRESH = math.log(1.05) # +0.04879016416943205
+LOSS_THRESH = math.log(0.95) # -0.05129329438755058
+
+effects = [
+    ("A_no_B",   "A",  "none"),
+    ("A_with_B", "AB", "B"),
+    ("B_no_A",   "B",  "none"),
+    ("B_with_A", "AB", "A"),
+]
+
+cond_map = {c[0]: c for c in conditions}
+retest_cids_ordered = []
+
+for eff_name, v_w, v_0 in effects:
+    gains = []
+    losses = []
+    for cid, *_ in conditions:
+        delta, lo, hi = welch_ci(by_cv[(cid, v_w)], by_cv[(cid, v_0)])
+        if delta >= GAIN_THRESH and lo > 0.0:
+            gains.append((delta, cid))
+        if delta <= LOSS_THRESH and hi < 0.0:
+            losses.append((delta, cid))
+    log_progress(
+        f"[reversal scan] {eff_name}: qualifying_gains={len(gains)}, qualifying_losses={len(losses)}"
+    )
+    if gains and losses:
+        gains.sort(reverse=True)  # largest gain first
+        losses.sort()             # largest loss (most negative) first
+        best_gain_cid = gains[0][1]
+        best_loss_cid = losses[0][1]
+        log_progress(
+            f"[reversal candidate] {eff_name}: best_gain={best_gain_cid} ({gains[0][0]:+.4f}), "
+            f"best_loss={best_loss_cid} ({losses[0][0]:+.4f})"
+        )
+        for cid in (best_gain_cid, best_loss_cid):
+            if cid not in retest_cids_ordered:
+                retest_cids_ordered.append(cid)
+
+retest_csv_path = out_dir / "retest_runs.csv"
+with retest_csv_path.open("w", newline="") as rf:
+    rwriter = csv.DictWriter(rf, fieldnames=fieldnames)
+    rwriter.writeheader()
+    if not retest_cids_ordered:
+        log_progress("No reversal candidate pairs detected; 0 retest runs needed.")
+    else:
+        log_progress(f"Starting Phase 2 confirmation re-measurement for conditions: {retest_cids_ordered}")
+        retest_seq = 0
+        for cid in retest_cids_ordered:
+            el = time.monotonic() - job_t0
+            if WALLTIME_LIMIT_SEC - el < RETEST_SAFETY_MARGIN_SEC:
+                log_progress(f"Stopping retest early due to walltime safety margin (elapsed={el/60:.1f}m).")
+                break
+            ctuple = cond_map[cid]
+            for rep in range(1, 6):
+                var_order = ["none", "A", "B", "AB"]
+                rng.shuffle(var_order)
+                for ord_idx, var in enumerate(var_order, start=1):
+                    retest_seq += 1
+                    row = run_one(rwriter, rf, "retest", retest_seq, ctuple, rep, ord_idx, var)
+            log_progress(f"Completed confirmation retest (4x5=20 runs) for {cid}.")
+
+log_progress("All scheduled measurements finished cleanly.")
+PYEOF
+
+echo "=== STEP 8 MAIN JOB COMPLETED SUCCESSFULLY ===" | tee -a "${OUT_DIR}/progress.log"
+date -Is | tee -a "${OUT_DIR}/progress.log"

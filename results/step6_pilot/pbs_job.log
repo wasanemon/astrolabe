@@ -1,0 +1,62 @@
+=== STEP 6 PILOT MEASUREMENT JOB ===
+2026-12-23T01:21:55+09:00
+PBS_JOBID=72052.pbs
+HOSTNAME=a05
+      4 a05
+CCBENCH_BRANCH=astrolabe-main
+CCBENCH_COMMIT=54c42319a2692848425a5b9949a36d6dfece769b
+CCBENCH_DIRTY=
+CALIBRATED_CLOCKS_PER_US=3700
+All 4 measurement binaries built and symbol-audited.
+[main] rep=1 pos_head_ope32_hot8_r0 ord=1 A -> tps=218072 abort=0.9996
+[main] rep=1 pos_head_ope32_hot8_r0 ord=2 AB -> tps=215075 abort=0.0016
+[main] rep=1 pos_head_ope32_hot8_r0 ord=3 B -> tps=518484 abort=0.8044
+[main] rep=1 pos_head_ope32_hot8_r0 ord=4 none -> tps=558327 abort=0.8143
+[main] rep=1 pos_head_ope32_hot8_r90 ord=1 A -> tps=814705 abort=0.9229
+[main] rep=1 pos_head_ope32_hot8_r90 ord=2 B -> tps=1158969 abort=0.3330
+[main] rep=1 pos_head_ope32_hot8_r90 ord=3 AB -> tps=810144 abort=0.3109
+[main] rep=1 pos_head_ope32_hot8_r90 ord=4 none -> tps=1165655 abort=0.3339
+[main] rep=2 pos_head_ope32_hot8_r0 ord=1 A -> tps=216042 abort=0.9996
+[main] rep=2 pos_head_ope32_hot8_r0 ord=2 none -> tps=562211 abort=0.8127
+[main] rep=2 pos_head_ope32_hot8_r0 ord=3 AB -> tps=215000 abort=0.0016
+[main] rep=2 pos_head_ope32_hot8_r0 ord=4 B -> tps=525605 abort=0.8034
+[main] rep=2 pos_head_ope32_hot8_r90 ord=1 AB -> tps=810342 abort=0.3084
+[main] rep=2 pos_head_ope32_hot8_r90 ord=2 A -> tps=814092 abort=0.9227
+[main] rep=2 pos_head_ope32_hot8_r90 ord=3 none -> tps=1161021 abort=0.3334
+[main] rep=2 pos_head_ope32_hot8_r90 ord=4 B -> tps=1166853 abort=0.3328
+[main] rep=3 pos_head_ope32_hot8_r0 ord=1 B -> tps=487142 abort=0.7926
+[main] rep=3 pos_head_ope32_hot8_r0 ord=2 A -> tps=216177 abort=0.9996
+[main] rep=3 pos_head_ope32_hot8_r0 ord=3 AB -> tps=215354 abort=0.0017
+[main] rep=3 pos_head_ope32_hot8_r0 ord=4 none -> tps=562496 abort=0.8128
+[main] rep=3 pos_head_ope32_hot8_r90 ord=1 AB -> tps=809261 abort=0.3113
+[main] rep=3 pos_head_ope32_hot8_r90 ord=2 A -> tps=815831 abort=0.9211
+[main] rep=3 pos_head_ope32_hot8_r90 ord=3 B -> tps=1160533 abort=0.3329
+[main] rep=3 pos_head_ope32_hot8_r90 ord=4 none -> tps=1154750 abort=0.3336
+[main] rep=4 pos_head_ope32_hot8_r0 ord=1 A -> tps=215891 abort=0.9996
+[main] rep=4 pos_head_ope32_hot8_r0 ord=2 AB -> tps=216224 abort=0.0016
+[main] rep=4 pos_head_ope32_hot8_r0 ord=3 none -> tps=566702 abort=0.8116
+[main] rep=4 pos_head_ope32_hot8_r0 ord=4 B -> tps=493420 abort=0.7987
+[main] rep=4 pos_head_ope32_hot8_r90 ord=1 none -> tps=1148275 abort=0.3334
+[main] rep=4 pos_head_ope32_hot8_r90 ord=2 A -> tps=812425 abort=0.9233
+[main] rep=4 pos_head_ope32_hot8_r90 ord=3 AB -> tps=809365 abort=0.3095
+[main] rep=4 pos_head_ope32_hot8_r90 ord=4 B -> tps=1159775 abort=0.3329
+[main] rep=5 pos_head_ope32_hot8_r0 ord=1 A -> tps=217950 abort=0.9996
+[main] rep=5 pos_head_ope32_hot8_r0 ord=2 none -> tps=555054 abort=0.8150
+[main] rep=5 pos_head_ope32_hot8_r0 ord=3 AB -> tps=215619 abort=0.0017
+[main] rep=5 pos_head_ope32_hot8_r0 ord=4 B -> tps=526049 abort=0.8037
+[main] rep=5 pos_head_ope32_hot8_r90 ord=1 AB -> tps=807020 abort=0.3089
+[main] rep=5 pos_head_ope32_hot8_r90 ord=2 A -> tps=812293 abort=0.9230
+[main] rep=5 pos_head_ope32_hot8_r90 ord=3 B -> tps=1162872 abort=0.3326
+[main] rep=5 pos_head_ope32_hot8_r90 ord=4 none -> tps=1154568 abort=0.3334
+[aa_retest] rep=1 pos_head_ope32_hot8_r0 none_retest -> tps=551048 abort=0.8139
+[aa_retest] rep=1 pos_head_ope32_hot8_r90 none_retest -> tps=1157805 abort=0.3338
+[aa_retest] rep=2 pos_head_ope32_hot8_r0 none_retest -> tps=558671 abort=0.8145
+[aa_retest] rep=2 pos_head_ope32_hot8_r90 none_retest -> tps=1133861 abort=0.3330
+[aa_retest] rep=3 pos_head_ope32_hot8_r0 none_retest -> tps=557564 abort=0.8145
+[aa_retest] rep=3 pos_head_ope32_hot8_r90 none_retest -> tps=1158283 abort=0.3334
+[aa_retest] rep=4 pos_head_ope32_hot8_r0 none_retest -> tps=552855 abort=0.8153
+[aa_retest] rep=4 pos_head_ope32_hot8_r90 none_retest -> tps=1165236 abort=0.3338
+[aa_retest] rep=5 pos_head_ope32_hot8_r0 none_retest -> tps=566159 abort=0.8120
+[aa_retest] rep=5 pos_head_ope32_hot8_r90 none_retest -> tps=1155852 abort=0.3337
+=== STEP 6 PILOT JOB COMPLETED SUCCESSFULLY ===
+2026-12-23T01:31:24+09:00

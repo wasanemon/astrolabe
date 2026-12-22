@@ -1,0 +1,32 @@
+=== STEP 11-a: Long-tx Loss Mechanism (Cache Reuse vs Cold Reroll) ===
+
+  hot_num=1 (pos=head, max_ope=32, ronly=0%):
+    (1) Same retry:    none=83,028.6 TPS (abort 0.9780), A=29,036.0 TPS (abort 1.0000)
+        Delta_1 = -1.0506 (-65.03%), 95% CI [-1.0676, -1.0336]
+    (2) Reroll cold:   none=27,221.0 TPS (abort 0.9793), A=28,971.8 TPS (abort 0.9997)
+        Delta_2 = +0.0623 (+6.43%), 95% CI [+0.0541, +0.0706]
+    |Delta_2| / |Delta_1| = 0.059 -> Verdict (<= 0.50 means cache is main cause): CACHE IS MAIN CAUSE (キャッシュが主な原因)
+
+  hot_num=8 (pos=head, max_ope=32, ronly=0%):
+    (1) Same retry:    none=556,690.4 TPS (abort 0.8143), A=216,122.0 TPS (abort 0.9996)
+        Delta_1 = -0.9461 (-61.18%), 95% CI [-0.9599, -0.9323]
+    (2) Reroll cold:   none=201,247.2 TPS (abort 0.8507), A=214,105.4 TPS (abort 0.9978)
+        Delta_2 = +0.0619 (+6.39%), 95% CI [+0.0581, +0.0658]
+    |Delta_2| / |Delta_1| = 0.065 -> Verdict (<= 0.50 means cache is main cause): CACHE IS MAIN CAUSE (キャッシュが主な原因)
+
+=== STEP 11-b: Does A's Gain Survive Backoff? (max_ope=4, ronly=0%) ===
+
+  pos_tail_ope4_hot1_r0:
+    Backoff OFF: none=226,424.2, A=602,332.6 -> Delta=+0.9742 (+164.90%), 95% CI [+0.8367, +1.1116]
+    Backoff ON:  C(none+BO)=499,083.0, AC(A+BO)=471,075.6 -> Delta=-0.0580 (-5.63%), 95% CI [-0.1239, +0.0079]
+    -> Verdict (Delta >= +0.0488 & CI_lo > 0): DOES NOT REMAIN (残らない)
+
+  pos_tail_ope4_hot8_r0:
+    Backoff OFF: none=1,925,634.2, A=4,186,156.2 -> Delta=+0.7760 (+117.27%), 95% CI [+0.6837, +0.8682]
+    Backoff ON:  C(none+BO)=1,652,759.8, AC(A+BO)=1,504,062.0 -> Delta=-0.0944 (-9.01%), 95% CI [-0.1339, -0.0550]
+    -> Verdict (Delta >= +0.0488 & CI_lo > 0): DOES NOT REMAIN (残らない)
+
+  pos_head_ope4_hot1_r0:
+    Backoff OFF: none=174,016.4, A=286,913.0 -> Delta=+0.5009 (+65.02%), 95% CI [+0.4400, +0.5618]
+    Backoff ON:  C(none+BO)=313,427.4, AC(A+BO)=304,616.4 -> Delta=-0.0285 (-2.81%), 95% CI [-0.0374, -0.0196]
+    -> Verdict (Delta >= +0.0488 & CI_lo > 0): DOES NOT REMAIN (残らない)

@@ -1,0 +1,51 @@
+commit cff0236ac8250787daaca0771fed21cf0d8b6053
+Author: wasanemon <miyayu@keio.jp>
+Date:   Wed Dec 23 01:18:24 2026 +0900
+
+    Step 5 (DO NOT USE FOR MEASUREMENT): Deliberately omit Phase 2 read validation to test checker
+
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index f9c88cc..c477e7b 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -542,37 +542,12 @@ bool TxExecutor::validationPhase() { // Validation Phase
+    * 2. not latest version
+    * 3. the tuple is locked and it isn't included by its write set.*/
+ 
++  // DELIBERATELY BROKEN (branch broken-no-read-validation): the read-set
++  // checks 1 and 3 are omitted, so a transaction that read a stale or locked
++  // record still commits. This exists only to verify the external checker.
+   Tidword check;
+   for (auto itr = read_set_.begin(); itr != read_set_.end(); ++itr) {
+-    // 1
+     check.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
+-    if ((*itr).get_tidword().epoch != check.epoch ||
+-        (*itr).get_tidword().tid != check.tid) {
+-#if ADD_ANALYSIS
+-      result_->local_vali_latency_ += rdtscp() - start;
+-#endif
+-      this->status_ = TransactionStatus::aborted;
+-      unlockWriteSet();
+-      return false;
+-    }
+-    // 2
+-    // if (!check.latest) return false;
+-
+-    // 3
+-    if (check.lock && !searchWriteSet((*itr).storage_, (*itr).key_)
+-#if SILO_EARLY_LOCK_HOT
+-        // An early lock on a row that was read but not written is this
+-        // transaction's own lock, not a concurrent writer.
+-        && !holdsEarlyLock((*itr).rcdptr_)
+-#endif
+-    ) {
+-#if ADD_ANALYSIS
+-      result_->local_vali_latency_ += rdtscp() - start;
+-#endif
+-      this->status_ = TransactionStatus::aborted;
+-      unlockWriteSet();
+-      return false;
+-    }
+     max_rset_ = std::max(max_rset_, check);
+   }
+ 

@@ -1,0 +1,61 @@
+=== STEP 8 FULL 36-CONDITION MAIN MEASUREMENT JOB ===
+2026-12-23T01:36:07+09:00
+PBS_JOBID=72053.pbs
+HOSTNAME=a05
+      4 a05
+CALIBRATED_CLOCKS_PER_US=3700
+All 4 measurement binaries built and symbol-audited.
+[2026-12-23T01:36:46+0900] Starting Phase 1: 720 main runs (36 conditions x 5 reps x 4 randomized variants)
+[2026-12-23T01:40:16+0900] [main 20/720] elapsed=3.5m rep=1 pos_tail_ope32_hot64_r90 AB tps=1332744 abort=0.0168
+[2026-12-23T01:43:46+0900] [main 40/720] elapsed=7.0m rep=1 pos_head_ope4_hot1_r0 AB tps=285021 abort=0.0000
+[2026-12-23T01:47:17+0900] [main 60/720] elapsed=10.6m rep=1 pos_head_ope4_hot8_r50 A tps=2923824 abort=0.9825
+[2026-12-23T01:50:47+0900] [main 80/720] elapsed=14.1m rep=1 pos_head_ope32_hot64_r50 AB tps=988272 abort=0.1422
+[2026-12-23T01:54:17+0900] [main 100/720] elapsed=17.6m rep=1 pos_tail_ope4_hot1_r50 B tps=139725 abort=0.7361
+[2026-12-23T01:57:48+0900] [main 120/720] elapsed=21.1m rep=1 pos_head_ope32_hot64_r90 none tps=1308852 abort=0.0712
+[2026-12-23T02:01:18+0900] [main 140/720] elapsed=24.6m rep=1 pos_head_ope4_hot8_r0 none tps=1621204 abort=0.8361
+[2026-12-23T02:04:48+0900] [main 160/720] elapsed=28.1m rep=2 pos_tail_ope4_hot1_r0 none tps=238386 abort=0.9712
+[2026-12-23T02:08:18+0900] [main 180/720] elapsed=31.6m rep=2 pos_head_ope32_hot64_r50 B tps=1211653 abort=0.2416
+[2026-12-23T02:11:47+0900] [main 200/720] elapsed=35.1m rep=2 pos_tail_ope32_hot8_r0 none tps=1104294 abort=0.3425
+[2026-12-23T02:15:18+0900] [main 220/720] elapsed=38.6m rep=2 pos_head_ope4_hot1_r90 B tps=711094 abort=0.8218
+[2026-12-23T02:18:48+0900] [main 240/720] elapsed=42.1m rep=2 pos_head_ope4_hot8_r90 B tps=9878553 abort=0.3260
+[2026-12-23T02:22:18+0900] [main 260/720] elapsed=45.6m rep=2 pos_head_ope4_hot8_r0 A tps=1996140 abort=0.9971
+[2026-12-23T02:25:48+0900] [main 280/720] elapsed=49.1m rep=2 pos_tail_ope32_hot8_r90 A tps=1304809 abort=0.0639
+[2026-12-23T02:29:18+0900] [main 300/720] elapsed=52.6m rep=3 pos_head_ope4_hot8_r0 none tps=1564580 abort=0.8427
+[2026-12-23T02:32:48+0900] [main 320/720] elapsed=56.1m rep=3 pos_head_ope32_hot8_r0 B tps=487135 abort=0.7916
+[2026-12-23T02:36:18+0900] [main 340/720] elapsed=59.6m rep=3 pos_head_ope4_hot1_r0 none tps=163923 abort=0.9806
+[2026-12-23T02:39:48+0900] [main 360/720] elapsed=63.1m rep=3 pos_head_ope32_hot8_r50 none tps=801659 abort=0.6772
+[2026-12-23T02:43:18+0900] [main 380/720] elapsed=66.6m rep=3 pos_head_ope32_hot1_r90 A tps=255061 abort=0.9878
+[2026-12-23T02:46:48+0900] [main 400/720] elapsed=70.1m rep=3 pos_tail_ope4_hot64_r90 B tps=14385844 abort=0.0053
+[2026-12-23T02:50:19+0900] [main 420/720] elapsed=73.6m rep=3 pos_tail_ope4_hot64_r0 A tps=12659833 abort=0.2011
+[2026-12-23T02:53:49+0900] [main 440/720] elapsed=77.1m rep=4 pos_head_ope4_hot8_r90 AB tps=7454781 abort=0.2657
+[2026-12-23T02:57:19+0900] [main 460/720] elapsed=80.6m rep=4 pos_tail_ope4_hot1_r0 B tps=86611 abort=0.7562
+[2026-12-23T03:00:49+0900] [main 480/720] elapsed=84.1m rep=4 pos_head_ope32_hot1_r50 AB tps=54307 abort=0.8599
+[2026-12-23T03:04:19+0900] [main 500/720] elapsed=87.6m rep=4 pos_tail_ope32_hot1_r90 AB tps=935250 abort=0.4378
+[2026-12-23T03:07:49+0900] [main 520/720] elapsed=91.1m rep=4 pos_head_ope4_hot64_r0 A tps=8355950 abort=0.9722
+[2026-12-23T03:11:19+0900] [main 540/720] elapsed=94.6m rep=4 pos_head_ope32_hot8_r0 none tps=560394 abort=0.8129
+[2026-12-23T03:14:49+0900] [main 560/720] elapsed=98.1m rep=4 pos_head_ope32_hot64_r90 B tps=1295014 abort=0.0715
+[2026-12-23T03:18:19+0900] [main 580/720] elapsed=101.6m rep=5 pos_tail_ope4_hot8_r0 A tps=3861947 abort=0.9152
+[2026-12-23T03:21:49+0900] [main 600/720] elapsed=105.1m rep=5 pos_tail_ope4_hot8_r90 none tps=12415554 abort=0.0569
+[2026-12-23T03:25:20+0900] [main 620/720] elapsed=108.6m rep=5 pos_head_ope4_hot8_r50 B tps=1335858 abort=0.4513
+[2026-12-23T03:28:49+0900] [main 640/720] elapsed=112.1m rep=5 pos_head_ope4_hot1_r90 B tps=675378 abort=0.8250
+[2026-12-23T03:32:19+0900] [main 660/720] elapsed=115.6m rep=5 pos_head_ope32_hot8_r90 none tps=1169349 abort=0.3331
+[2026-12-23T03:35:49+0900] [main 680/720] elapsed=119.1m rep=5 pos_head_ope32_hot64_r90 A tps=1205287 abort=0.6351
+[2026-12-23T03:39:19+0900] [main 700/720] elapsed=122.6m rep=5 pos_tail_ope32_hot8_r50 AB tps=1201433 abort=0.1451
+[2026-12-23T03:42:50+0900] [main 720/720] elapsed=126.1m rep=5 pos_head_ope4_hot64_r50 none tps=11716713 abort=0.2199
+[2026-12-23T03:42:50+0900] Completed all 720 main runs cleanly.
+[2026-12-23T03:42:50+0900] [reversal scan] A_no_B: qualifying_gains=5, qualifying_losses=18
+[2026-12-23T03:42:50+0900] [reversal candidate] A_no_B: best_gain=pos_tail_ope4_hot1_r0 (+0.9101), best_loss=pos_head_ope32_hot1_r50 (-1.0913)
+[2026-12-23T03:42:50+0900] [reversal scan] A_with_B: qualifying_gains=13, qualifying_losses=14
+[2026-12-23T03:42:50+0900] [reversal candidate] A_with_B: best_gain=pos_tail_ope4_hot1_r0 (+2.0363), best_loss=pos_head_ope32_hot1_r90 (-0.9181)
+[2026-12-23T03:42:50+0900] [reversal scan] B_no_A: qualifying_gains=0, qualifying_losses=18
+[2026-12-23T03:42:50+0900] [reversal scan] B_with_A: qualifying_gains=4, qualifying_losses=1
+[2026-12-23T03:42:50+0900] [reversal candidate] B_with_A: best_gain=pos_tail_ope4_hot8_r50 (+0.1729), best_loss=pos_tail_ope32_hot1_r90 (-0.0846)
+[2026-12-23T03:42:50+0900] Starting Phase 2 confirmation re-measurement for conditions: ['pos_tail_ope4_hot1_r0', 'pos_head_ope32_hot1_r50', 'pos_head_ope32_hot1_r90', 'pos_tail_ope4_hot8_r50', 'pos_tail_ope32_hot1_r90']
+[2026-12-23T03:46:20+0900] Completed confirmation retest (4x5=20 runs) for pos_tail_ope4_hot1_r0.
+[2026-12-23T03:49:50+0900] Completed confirmation retest (4x5=20 runs) for pos_head_ope32_hot1_r50.
+[2026-12-23T03:53:22+0900] Completed confirmation retest (4x5=20 runs) for pos_head_ope32_hot1_r90.
+[2026-12-23T03:56:52+0900] Completed confirmation retest (4x5=20 runs) for pos_tail_ope4_hot8_r50.
+[2026-12-23T04:00:22+0900] Completed confirmation retest (4x5=20 runs) for pos_tail_ope32_hot1_r90.
+[2026-12-23T04:00:22+0900] All scheduled measurements finished cleanly.
+=== STEP 8 MAIN JOB COMPLETED SUCCESSFULLY ===
+2026-12-23T04:00:22+09:00

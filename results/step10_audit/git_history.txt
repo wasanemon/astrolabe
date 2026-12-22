@@ -1,0 +1,1439 @@
+* cff0236 (broken-no-read-validation) Step 5 (DO NOT USE FOR MEASUREMENT): Deliberately omit Phase 2 read validation to test checker
+* 54c4231 (HEAD -> astrolabe-main) Step 4: Add toggleable early hot-row write locking (SILO_EARLY_LOCK_HOT)
+* 201cfbd Step 3: Add compile-time-gated CCBENCH_TRACE execution trace output
+* 596f710 Step 2: Add toggleable hot/cold YCSB workload and fix WAL buffer bound for VAL_SIZE=8
+| * a8cc2e4 (origin/dependabot/submodules/third_party/shirakami-855c2d4) build(deps): bump third_party/shirakami from `fb14e65` to `855c2d4`
+|/  
+| * da4bcaf (origin/dependabot/github_actions/docker/login-action-4.8.0) build(deps): bump docker/login-action from 4.6.0 to 4.8.0
+|/  
+*   1facfbc (origin/master, origin/HEAD, master) Merge pull request #123 from thawk105/dependabot/github_actions/docker/login-action-4.6.0
+|\  
+| * 11e7e5f build(deps): bump docker/login-action from 4.5.2 to 4.6.0
+* |   d599519 Merge pull request #124 from thawk105/silo-tpcc-contention-fix
+|\ \  
+| |/  
+|/|   
+| * 5b7129c (origin/silo-tpcc-contention-fix) Fix Silo TPC-C progress and tuple lifetime under contention
+|/  
+*   b28f96b Merge pull request #122 from thawk105/ss2pl-report-lock-failure
+|\  
+| * df47e3a (origin/ss2pl-report-lock-failure) Report SS2PL lock acquisition failures to the caller
+|/  
+*   7e73030 Merge pull request #121 from thawk105/ss2pl-dlr0-timeout
+|\  
+| * ff291e4 (origin/ss2pl-dlr0-timeout) Implement the timeout that DLR0 documents
+* | 2df99f1 Merge pull request #120 from thawk105/ss2pl-ycsb-workload
+|\| 
+| * b629dc1 (origin/ss2pl-ycsb-workload) Add the missing YCSB entrypoint for SS2PL
+* |   d85fa96 Merge pull request #119 from thawk105/dependabot/github_actions/docker/login-action-4.5.2
+|\ \  
+| |/  
+|/|   
+| * 774d67e build(deps): bump docker/login-action from 4 to 4.5.2
+|/  
+*   50c7946 Merge pull request #118 from thawk105/fix/ccbench-common-universal-defines
+|\  
+| * ad33940 (origin/fix/ccbench-common-universal-defines) Fix ODR violation: build ccbench_common with the universal definitions
+* |   bf97b53 Merge pull request #117 from thawk105/dependabot/github_actions/actions/cache-6
+|\ \  
+| |/  
+|/|   
+| * cef5a2f build(deps): bump actions/cache from 5 to 6
+|/  
+*   2574412 Merge pull request #116 from thawk105/fix/silo-wal-ftruncate-xor
+|\  
+| * b8f09aa (origin/fix/silo-wal-ftruncate-xor) Fix WAL log preallocation: 10 ^ 9 (XOR=3) -> 1000000000
+* |   1bbc6fb Merge pull request #115 from thawk105/dependabot/github_actions/actions/checkout-7
+|\ \  
+| |/  
+|/|   
+| * 0e11724 build(deps): bump actions/checkout from 6 to 7
+|/  
+| *   9035509 (origin/izanagi-fix-bundle) merge: bundle the YCSB gate witness trace
+| |\  
+| | * dcb9a41 feat(silo/trace): record YCSB gate steps and installed stamps
+| * |   13708dd merge: bundle the Cicada build, gc_records and promotion fixes
+| |\ \  
+| | * | 16ad3eb (origin/izanagi-cicada-promotion-uaf-fix) fix(cicada): initialize inserted tuples from the inserted version
+| | * | 86228b4 fix(cicada): clean inserted versions before freeing tuples on abort
+| | * | 938ee19 fix(cicada): apply updates after inline version promotion
+| | * | 7615952 fix(cicada): avoid promotion in read-only transactions
+| | * |   aa8e36f merge: combine the cicada build fix and the gc_records fix as a local base
+| | |\ \  
+| | | * | 81fc4a8 (origin/izanagi-cicada-gc-records-fix) fix(cicada): take scan keys from the tuple instead of the latest version
+| | | * | dd6ea51 fix(cicada): skip aborted versions when reclaiming deleted records
+| | | |/  
+| | * / eb93423 (origin/izanagi-cicada-build-fix) fix(cicada): repair non-default build options that no longer compile
+| | |/  
+| * |   22935fc merge: bundle the MOCC validation fix
+| |\ \  
+| | * | f4a5169 (origin/izanagi-mocc-validation-fix) fix(mocc): recheck the read-set version after the lock check in validation
+| | |/  
+| * |   6ea3caf merge: bundle the Silo intra-transaction value fix
+| |\ \  
+| | |/  
+| |/|   
+| | * dbac49b (origin/izanagi-silo-intra-txn-fix) fix(silo): preserve logical line numbers after update change
+| | * 7e5fa52 fix(silo): preserve the latest value within a transaction
+| |/  
+| * 25898d0 (origin/izanagi-tpcc-v3-silo-mocc-fmt) style(trace): apply clang-format 14 to the izanagi trace changes
+| * 40a7f4a feat(silo/trace): emit trace v3 frames under the TPC-C context
+| * 53f6b09 feat(mocc/trace): emit trace v3 frames under the TPC-C context
+| * 6aa7a58 feat(trace): add TPC-C trace v3 helpers and trace-only commit counting
+| * 6810666 (origin/izanagi-mocc-xp-instrumentation) feat(mocc): add TRACE-only lock coverage and permutation checks
+| | * a6f2c74 (origin/izanagi-tpcc-v3-trace) feat(silo/trace): emit trace v3 frames under the TPC-C context
+| | * 56b5cb7 feat(trace): add TPC-C trace v3 helpers and trace-only commit counting
+| |/  
+| * e9e477c (origin/izanagi-mocc-pin-e9e477ca) fix(mocc): preserve TRACE=0 include identity
+| * ae6880f feat(mocc): add T-1943 payload lineage witness
+| * 058d0c4 fix(mocc/trace): move the trace include comment to its own line (izanagi [T-1506])
+| * ef9328a feat(mocc): add correctness trace v2 hook
+| * 511c953 (origin/izanagi-trace-t816-fn2, origin/izanagi-trace-pin-t816) feat(silo/trace): trace v2 — C 行に read/write 件数、txn 終端に E 行 (izanagi [T-816], FN-2)
+| * d706650 (origin/izanagi-trace) feat(silo/trace): write_set permutation-preservation assert (izanagi 段5, D41)
+| * 028f34d feat(silo/trace): write_set lock-coverage assert (izanagi 後続段 3, D38)
+| * dff0f1e Fix ODR violation: build ccbench_common with the universal definitions
+| * 6656e93 Fix WAL log preallocation: 10 ^ 9 (XOR=3) -> 1000000000
+| * 977e194 style: トレース口の clang-format 違反を修正
+| * fee622f feat: si (Snapshot Isolation) に検証用トレース口を追加
+| * 8b82d3e feat: Silo に #if TRACE の検証用トレース口を追加 (Izanagi verifier 入力)
+|/  
+* 7e268f2 fix: protocol バイナリにスレッドピンニング (-DLinux) を有効化
+*   33d74a3 Merge pull request #114 from thawk105/worktree-add-shirakami-submodule
+|\  
+| * decb016 (origin/worktree-add-shirakami-submodule) build: shirakami を third_party/shirakami サブモジュールとして追加
+* |   0dd7d90 Merge pull request #112 from thawk105/p2-runner-template
+|\ \  
+| * | fd1f1cb (origin/p2-runner-template) refactor: ワークロードエントリポイント main() を common/runner.hh テンプレートに集約 (#102)
+| |/  
+* |   6af5d14 Merge pull request #113 from thawk105/dependabot/github_actions/actions/cache-5
+|\ \  
+| * | 0578627 build(deps): bump actions/cache from 4 to 5
+|/ /  
+* |   2432a1a Merge pull request #111 from thawk105/p8-bootstrap-cleanup
+|\ \  
+| |/  
+|/|   
+| | * c759ceb (origin/p8-bootstrap-cleanup) build_tools: ubuntu.deps の autoconf 復活
+| |/  
+| * a848508 chore(p8): bootstrap 残骸 (apt deps / wrapper / docs) を撤去
+|/  
+*   073f5f2 Merge pull request #110 from thawk105/fix-cicada-mvto-use-after-move
+|\  
+| * 092c6ca (origin/fix-cicada-mvto-use-after-move) fix: cicada/mvto insert で TupleBody の use-after-move を解消 (#57)
+* |   06016ce Merge pull request #109 from thawk105/p8-fetchcontent-base
+|\ \  
+| * | d986b9e (origin/p8-fetchcontent-base) ci: drop bootstrap script invocations from build.yml
+| * | 7987f91 build: third_party を submodule から FetchContent に移行 (#97 + #98)
+| |/  
+* |   8e8a575 Merge pull request #108 from thawk105/p2-consolidate-result
+|\ \  
+| |/  
+|/|   
+| * 0a7f66f (origin/p2-consolidate-result) refactor: per-protocol result.cc を撲滅し initResult を共通化
+|/  
+*   49475eb Merge pull request #107 from thawk105/p7-instruction-to-microbench
+|\  
+| * d5720d9 (origin/p7-instruction-to-microbench) docs: architecture の instruction/ 参照を microbench/ に更新
+| * 4aaf0ac style: microbench の生かす 6 本を .clang-format に整形
+| * e3a8cf0 docs: microbench の刷新 README と build docs への追記
+| * 87d152b fix: microbench 6 本を -Wall -Wextra -Werror で警告ゼロ化
+| * ae5f1d6 build: microbench/ をオプトインで CMake に接続
+| * 7a69151 refactor: instruction/ を microbench/ にリネームしファイル単位で仕分け
+* |   0cd82e5 Merge pull request #106 from thawk105/p7-remove-legacy-makefiles
+|\ \  
+| * | b5138a9 (origin/p7-remove-legacy-makefiles) chore: 不要なビルドシステム残骸を削除する
+| |/  
+* |   ed4581c Merge pull request #103 from thawk105/p7-remove-cc-format
+|\ \  
+| * | 0b74de2 (origin/p7-remove-cc-format) docs/contributing: 新プロトコル追加手順を CC アルゴリズム実装中心に書き直す (#83)
+* | |   4f3d457 Merge pull request #105 from thawk105/p7-remove-dead-spdlog
+|\ \ \  
+| * | | 2b775d9 (origin/p7-remove-dead-spdlog) cleanup: デッドな spdlog 残骸を一掃する (#86)
+| | |/  
+| |/|   
+* | |   fda2107 Merge pull request #104 from thawk105/p7-remove-cc-occ-impl
+|\ \ \  
+| |/ /  
+|/| |   
+| * | a453654 chore: ビルド不能で放置された cc/occ/ を撤去
+| |/  
+| * 37797ad docs/contributing: 新プロトコル追加手順を概念ベースで追加 (#83)
+| * 6378cb7 cc_format/ を削除 (#83)
+* |   e4223fa Merge pull request #78 from thawk105/ci-clang-format-check
+|\ \  
+| |/  
+|/|   
+| * 982ce83 (origin/ci-clang-format-check) ci: clang-format dry-run チェックジョブを追加
+|/  
+*   91c7e41 Merge pull request #82 from thawk105/bulk-reformat-master
+|\  
+| * e6abd29 (origin/bulk-reformat-master) style: ソース全体を .clang-format に合わせて一括 reformat
+|/  
+*   27ac20e Merge pull request #80 from thawk105/werror-phase5-finalize
+|\  
+| * 2affe9d (origin/werror-phase5-finalize) Phase 5: fix -Wall -Wextra warnings surfaced by set_compile_options() (#43)
+| * 6b6a286 Phase 5: enable -Wall -Wextra -Werror via set_compile_options() (#43)
+* |   4f0ce2b Merge pull request #79 from thawk105/masstree-remove-value-if-present
+|\ \  
+| * | 88334aa (origin/masstree-remove-value-if-present) masstree: add remove_value_if_present() and use it in DELETE-commit paths (#59)
+| |/  
+* |   d79014b Merge pull request #81 from thawk105/fix-clang-format-ci-version
+|\ \  
+| |/  
+|/|   
+| * a14845c (origin/fix-clang-format-ci-version) ci: devcontainer の clang-format を 14 に固定
+|/  
+*   f8469ee Merge pull request #77 from thawk105/docs-clang-format-rule
+|\  
+| * f69ecd0 (origin/docs-clang-format-rule) docs/coding-conventions: commit 前に clang-format を当てる規約を追加
+|/  
+*   9c4310e (origin/third-party-fetchcontent) Merge pull request #75 from thawk105/refine-clang-format
+|\  
+| | * 2d25102 (origin/refine-clang-format) Merge pull request #76 from thawk105/bulk-clang-format-reformat
+| |/| 
+| | * 5904d87 (origin/bulk-clang-format-reformat) style: ソース全体を .clang-format に合わせて一括 reformat
+| |/  
+| * 295d3de .clang-format: リポジトリ実態に合わせてリファイン
+|/  
+*   725077e Merge pull request #73 from thawk105/ss2pl-test-target-compile-defs
+|\  
+| * 65ec88b (origin/ss2pl-test-target-compile-defs) P4: replace add_definitions with target_compile_definitions in ss2pl/test (#60)
+* |   af050e5 Merge pull request #72 from thawk105/gitattributes-eol-lf
+|\ \  
+| * | 5c1b332 (origin/gitattributes-eol-lf) Normalize include/logger.h to LF line endings
+| * | 2b5661b Add .gitattributes to enforce LF line endings
+| |/  
+* |   e7f12e8 Merge pull request #71 from thawk105/drop-spdlog-submodule
+|\ \  
+| |/  
+|/|   
+| * 57c4177 (origin/drop-spdlog-submodule) third_party: drop unused spdlog submodule (#64)
+* |   b8d59de Merge pull request #70 from thawk105/doxygen-dead-call-remove
+|\ \  
+| |/  
+|/|   
+| * 77ccad7 (origin/doxygen-dead-call-remove) cmake: remove dead find_package(Doxygen) call
+|/  
+*   82616d4 Merge pull request #69 from thawk105/werror-sign-compare
+|\  
+| * 68bdba2 (origin/werror-sign-compare) Phase 2: fix sign-compare in masstree_wrapper.hh and cc/oze/util.cc
+| * c172404 Phase 2: fix sign-compare in include/bomb_pessimistic.hh
+| * 475c5e2 Phase 2: fix sign-compare in include/bomb.hh
+| * 92d3fc8 Phase 2: enable -Werror=sign-compare (cmake side)
+|/  
+*   e218b7d Merge pull request #68 from thawk105/werror-ignored-qualifiers
+|\  
+| * 7874311 (origin/werror-ignored-qualifiers) Phase 2: fix ignored-qualifiers in bomb workload headers
+| * a7d7482 Phase 2: enable -Werror=ignored-qualifiers (cmake side)
+|/  
+*   98d3526 Merge pull request #67 from thawk105/docs-multilingual
+|\  
+| * 5d847e1 (origin/docs-multilingual) docs: _ja 系で英語のまま残っていた箇所を日本語化
+| * 1cf3966 docs: 多言語化 (_ja=原典 / _en=翻訳ペア)、CLAUDE.md は日本語化
+| * f9fbea7 docs/contributing.md: ドキュメント言語と命名規約の節を追加
+|/  
+*   511a5c0 Merge pull request #66 from thawk105/docs-split-ai-human
+|\  
+| * 81ee05e (origin/docs-split-ai-human) docs: CLAUDE.md の人間向け内容を docs/* に切り出し、CLAUDE.md は AI 起動 context に純化
+|/  
+*   5e36f92 Merge pull request #65 from thawk105/docs-contributing
+|\  
+| * 7bca286 (origin/docs-contributing) docs: add contributing.md (issue 立て方規約から開始) + link from CLAUDE.md
+|/  
+*   426f329 Merge pull request #58 from thawk105/werror-unused-variable
+|\  
+| * e1ab119 (origin/werror-unused-variable) Phase 4: fix unused-variable hits + enable -Werror=unused-variable
+|/  
+*   953ac63 Merge pull request #56 from thawk105/werror-catch-value
+|\  
+| * 7e544ed (origin/werror-catch-value) Phase 3: fix catch-value hits + enable -Werror=catch-value
+|/  
+*   5b593b4 Merge pull request #55 from thawk105/werror-unused-parameter
+|\  
+| * f37c20b (origin/werror-unused-parameter) Phase 4: fix unused-parameter hits + enable -Werror=unused-parameter
+|/  
+*   a4f48cb Merge pull request #54 from thawk105/werror-reorder
+|\  
+| * d674d13 (origin/werror-reorder) Phase 3: fix reorder hits + enable -Werror=reorder
+* |   704da55 Merge pull request #53 from thawk105/claude-md-recording-policy
+|\ \  
+| * | e4b883c (origin/claude-md-recording-policy) CLAUDE.md: 「どこに記録するか」の指針節を追加 (CLAUDE.md/docs vs Claude memory)
+|/ /  
+* |   42dfded Merge pull request #52 from thawk105/docs-coding-conventions
+|\ \  
+| |/  
+|/|   
+| * e165f44 (origin/docs-coding-conventions) docs: add coding-conventions.md and reference it from CLAUDE.md
+* |   d2ffad1 Merge pull request #51 from thawk105/devcontainer-add-htop
+|\ \  
+| |/  
+|/|   
+| * 821959f (origin/devcontainer-add-htop) devcontainer: add htop to the dev stage + alphabetize both apt lists
+|/  
+*   4a1e5f0 Merge pull request #50 from thawk105/werror-unused-label
+|\  
+| * cc621d8 (origin/werror-unused-label) Phase 1: fix unused-label hits (incl. one std:: typo bug) + enable -Werror=unused-label
+|/  
+*   0fd1703 Merge pull request #49 from thawk105/ghcr-prune-untagged
+|\  
+| * 020d4de (origin/ghcr-prune-untagged) CI: prune untagged ghcr image versions after each devcontainer-image push
+* |   1ceb9cb Merge pull request #48 from thawk105/ci-image-slim-tag
+|\ \  
+| |/  
+|/|   
+| * 01503da (origin/ci-image-slim-tag) CI: switch container image to the slim :ci tag (missed in #46)
+|/  
+*   f7c1746 Merge pull request #47 from thawk105/werror-unused-but-set-variable
+|\  
+| * ebe4d8d (origin/werror-unused-but-set-variable) Phase 1: fix unused-but-set-variable hits + enable -Werror=unused-but-set-variable
+|/  
+*   4c4efd2 Merge pull request #46 from thawk105/gha-use-devcontainer-image
+|\  
+| * 819510a (origin/gha-use-devcontainer-image) CI: add safe.directory after checkout so post-checkout git works in container
+| * aa344fe CI: run container as root so actions/checkout housekeeping has write access
+| * eb189d6 CI: run build inside the prebuilt devcontainer image (drop apt step)
+|/  
+*   00405d8 Merge pull request #45 from thawk105/devcontainer-ubuntu-24
+|\  
+| * 872c72e (origin/devcontainer-ubuntu-24) devcontainer: multi-stage Dockerfile, publish slim :ci image alongside :latest
+| * cfd4936 devcontainer: bump base image to ubuntu:24.04 to match CI's GCC 13
+|/  
+*   750485d Merge pull request #44 from thawk105/werror-maybe-uninitialized
+|\  
+| * f4e2800 (origin/werror-maybe-uninitialized) CLAUDE.md: verify -Werror promotions on the CI compiler (GCC 13) locally
+| * ab5fc7a silo: zero LogRecord before init to silence -Wmaybe-uninitialized on padding
+| * 279abe0 mocc: init threshold sentinel to satisfy GCC 13 -Wmaybe-uninitialized
+| * e230955 cicada: init pre_ver=nullptr to satisfy GCC 13 -Wmaybe-uninitialized
+| * 80f04a6 oze: fix uninitialized ScanRange union + enable -Werror=maybe-uninitialized
+|/  
+*   be6eb70 Merge pull request #42 from thawk105/p3-occ-followup
+|\  
+| * ba947f4 (origin/p3-occ-followup) P3 follow-up: move occ/ under cc/ to match the other protocols
+|/  
+*   b150b64 Merge pull request #41 from thawk105/p3-declarative-cmake
+|\  
+* \   eb22773 Merge pull request #40 from thawk105/p1-tx-executor-concept
+|\ \  
+| | | * baa2aee (origin/p3-declarative-cmake) P3 follow-up: move occ/ under cc/ to match the other protocols
+| | |/  
+| | * dffa8b2 P3: introduce ccbench_add_protocol() + move all protocols under cc/ (#32)
+| |/  
+| * e42eba3 (origin/p1-tx-executor-concept) Bump to C++20 and switch TxExecutorLike to a real concept
+| * c96183a P1: enforce TxExecutor contract at compile time + rename tx.write -> tx.update (#31)
+|/  
+*   dbbe98f Merge pull request #39 from thawk105/p0-common-library
+|\  
+| * 0010030 P0: make common/ a real static library + imported third-party targets (#30)
+|/  
+* 331dc83 CLAUDE.md: refresh after the SI rewrite + everything we learned
+*   d9ffac1 (tag: v1.1.0) Merge si-from-ermia: rewrite SI on the new API + fix multi-thread Release SEGV in ermia/SI
+|\  
+| * ec91cbf CI: run build on push to every branch, not just master
+| * ef25972 si, ermia: re-enable gcRecord with EBR-style cross-thread guard
+| * a8df00d si, ermia: stop calling gcRecord — fixes multi-thread Release SEGV
+| * 24fd5a9 si: rewrite as ERMIA minus SSN, on the new (Storage/TupleBody) API
+|/  
+* 462ad91 mvto: add TPC-C support
+* b1cae4b ss2pl: add TPC-C support
+* 77d2cdb README: merge Oze row into the row above
+* e667ae1 README: stop calling this repo "an extended version of CCBench"
+* 9628112 Auto-enable ccache locally too (CMakeLists.txt + Dockerfile)
+* 8ea583c CI: pin CCACHE_DIR so actions/cache and ccache agree on the path
+* fa33a2e CI: add ccache to deduplicate compilations across 28 binaries
+* 1e26b00 CI: bump build parallelism to nproc
+* b3395eb Fix HeapObject::cast_to assertion on TPC-C mixed workload
+* 22e25a6 CI: build Release without sanitizer, cap parallelism at -j2
+* f467259 Drop devcontainer-image runner; keep apt+third_party caching only
+* 43af8ed Speed up CI: reuse devcontainer image + cache third-party builds
+* ff30191 Slim down top-level README, move workload specs to docs/workloads.md
+*   6bda84f Merge origin/master with dependabot updates into TPC-C base
+|\  
+| *   6f73c7e Merge pull request #25 from thawk105/dependabot/submodules/third_party/mimalloc-02a2f5d
+| |\  
+| | * bd34740 Bump third_party/mimalloc from `a9686d6` to `02a2f5d`
+| * |   1bfad56 Merge pull request #22 from thawk105/dependabot/submodules/third_party/spdlog-79524dd
+| |\ \  
+| | * | 836ab30 Bump third_party/spdlog from `fa659bf` to `79524dd`
+| | |/  
+| * |   6b2d925 Merge pull request #20 from thawk105/dependabot/github_actions/actions/checkout-6
+| |\ \  
+| | |/  
+| |/|   
+| | * 261a43a Bump actions/checkout from 2 to 6
+| |/  
+| *   5e5d73a Merge pull request #19 from thawk105/dependabot/submodules/third_party/googletest-f8d7d77
+| |\  
+| | * d2dd33b Bump third_party/googletest from `3af06fe` to `f8d7d77`
+| |/  
+* | 4a223c4 Fix two ASan-detected bugs in TPC-C transactions
+* |   de1821a (tag: v1.0.0) Integrate TPC-C / BoMB / multi-protocol support from jnmt/vldb-paper
+|\ \  
+| |/  
+|/|   
+| * 445b727 Update dev infra docs for the new top-level CMake structure
+| * 18471bc Merge jnmt/vldb-paper: TPC-C / BoMB / multi-protocol support
+|/| 
+| * ff3ef09 Remove old build setting
+| * 23da0ed Merge remote branch for publishing artifacts
+* | c45b84f (tag: v0.1.0) remove unnecessary warning suppression for class-memaccess in set_compile_options function
+* | 917eef0 update subproject commit for masstree to latest version
+* |   b0e27b6 Merge pull request #23 from thawk105/dependabot/github_actions/docker/setup-buildx-action-4
+|\ \  
+| * | 5cc406d Bump docker/setup-buildx-action from 3 to 4
+* | |   f3c97b4 Merge pull request #26 from thawk105/dependabot/github_actions/docker/login-action-4
+|\ \ \  
+| * | | 7c5ad74 Bump docker/login-action from 3 to 4
+| |/ /  
+* | |   29d6cf8 Merge pull request #24 from thawk105/dependabot/github_actions/docker/metadata-action-6
+|\ \ \  
+| * | | 1a21dd2 Bump docker/metadata-action from 5 to 6
+| |/ /  
+* | |   a83cd78 Merge pull request #21 from thawk105/dependabot/github_actions/docker/build-push-action-7
+|\ \ \  
+| * | | 0071822 Bump docker/build-push-action from 6 to 7
+| |/ /  
+* / / a33e97f add warning suppression for class-memaccess in set_compile_options function
+|/ /  
+* | dee8493 add dependabot configuration for gitsubmodule and GitHub Actions updates
+* | e9c78d4 add openssh-client to Dockerfile build dependencies
+* | 2f18cc9 update .gitignore to include CMake build directories
+* | ceaf9cd update README and add documentation for build instructions, protocols, and runtime arguments
+* | a71d82e add devcontainer with prebuilt GHCR image
+|/  
+| * 50087ea (origin/dev) Merge pull request #15 from tngngn/dev
+|/| 
+| * 4dc7737 cmakelist update
+| * 0dd1c02 wait-die by nguyen
+|/  
+* a4d4633 add target include directory for ss2pl
+* 7ea95aa update ss2pl's test
+* 8ad4a55 add ss2pl gtest
+* e4ba12f add clang-format
+* 7352224 fix typo
+* d42355d debug ss2pl
+* 278805c remove unused third_party.
+* ce4f0f8 fix workflows.
+* f3e634a remove glog from third_party.
+* fbea2c6 remove gflags from third_party.
+* 51392fc fix cicada workflow.
+* 4668a63 add lack file.
+* 8c52d59 fix tpcc_silo workflow because host of github prepare different space at each jobs.
+* cc016a4 fix cicada_build.yml
+* ec5a52e fix ci workflow files.
+* babe94b add cicada_build.yml as action trigger of cicada ci.
+* ff540e3 fix workflow of cicada.
+* ba0199f fix cicada.
+* 97dc84e add submodule spdlog and do refactoring.
+*   8eee641 Merge remote-tracking branch 'origin/master' into dev
+|\  
+| *   d1e36d9 Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| | * cb23409 Update README.md
+| * | 6a6547d add note.
+* | | 01ead4d fix workflow files.
+* | | 0a72827 fix cicada_build.yml.
+* | | 5dd1fd6 fix cicada's workflow.
+| |/  
+|/|   
+* | 5b2c458 do ctest parallel.
+|/  
+* d41c065 fix tictoc_build.yml
+* 192ba83 fix ?*build?*.yml
+* da76597 fix readme.md and around build.
+*   c961a01 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| *   2fdbffa Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| | * fda2dc1 display insert_exe flag
+| | * 91c564c add -insert_exe option.
+| * | 5e7d473 udpate  raedme.md
+| |/  
+| * 3d4a8d5 udpate readme.md
+| * 83046fb Update README.md
+| * 4807f26 Update README.md
+| * cbc62b7 Update README.md
+| * fea9391 fix readme.md
+| * 433e049 add disable assertions.
+| * daa8949 resolve compile error.
+| * 60f69c3 remove dbx1000 codes
+| * ae7dbcb latency[ns] now shows average execution latency of transactions.
+| * 8df9085 recovery from dev branch.
+| * 85a63c9 bugfix: unique identifier in read/write set must be (storage, key) instead (key).
+| * e2ad4ea build failure fix for unit tests.
+| * c9c229d improve random_string_detail().
+| * 84e6b9d bugfix: does not work with thread_num < num_wh.
+| * eebee9b use cached_sched_getcpu().
+| * 0f19777 neworder and payment use new interface.
+| * 8b8ffa7 try to reduce memcpy for insert/update.
+| * f897a48 fix README.md
+| * 7dee88e rename silo_ext to silo.
+| * e92dd27 fix compile error.
+| * 791a09c add test/tpcc_tables_test.cpp and replace 64 to ccbench::CACHE_LINE_SIZE.
+* | a579a0c fix readme.md
+|/  
+* 158aa3e alignas read set obj, write set obj, record. not to align tuple.
+* 4bb237b add alignas tpcc_tables.hpp
+* df764a2 update bootstrap_mimalloc.sh
+* b5d8ffd use std::deque instead std::vector for garbage containers.
+* 39c3b8c improve value treatment of read set.
+* 0fbab56 use get_lightweight_timestamp().
+* b804c88 cache-line alignment of kGLobalEpoch etc.
+*   4600958 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * bf46a6f The by_last_name feature of payment transactions now works.
+| * 252a639 a bit fix.
+* | 273a9b5 add all protocols workflow.
+|/  
+* bc13a95 add cicada_build workflow.
+* c4b3208 fix threshold of query::Option.
+* cfb0a8e refactor tpcc_initializer.hpp
+* 27d125f add tpcc_util_test.cpp and refactor related files.
+* 2bbb77b recover pre-commit's test.
+* 928c688 test to check that github actions fail by using assert_eq(true, false).
+*   af110d7 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * 929ebf6 fix integer types from double; change time_t to uint64_t
+* | f3c6a55 add tpcc_initializer_test.ccp
+|/  
+* a03b891 fix README.md
+* f88a8ee add status badge to README.md and fix ci-build.yml.
+* 27e2117 add build step of googletest.
+* c2dbcc4 debug ci-build.yml
+* d83736d debug ci-build.yml
+*   187144f Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * 80b2048 fix initializer. try to use common random data generators.
+* | f5ef02b add github actions about build-ctest.
+|/  
+* fd06687 refactor codes.
+* 7639382 format codes.
+* a2bf23c writing by-last-name code of payment... still buggy and turned off now.
+* 770f51e bugfix: payment: use c_w_id and c_d_id to create customer key.
+* d0e7a5c several improvement inside neworder and payment transaction
+* 8ea8d3a improve epocher.
+* df67b24 add decideQueryType().
+* f66acc3 improve query generation.
+* 2ead857 improve gc_records_and_values about vector operation.
+* c7aaa3a improve epocher.
+* fee0a07 do refactoring.
+* 0b6a3b7 improve around gc.
+* 22aca7e add StopWatch and show load latency.
+* 130bfd8 add code that each worker thread is dedicated to a warehouse.
+* b3839f0 load almost data in worker threads.
+* 1f524ab use short keys as long as possible.
+* 97ea29f atomic operations are not required for actually thread-local variables.
+* 67899f3 silo_ext: add an error handler.
+* d443cf0 disable log directory creation.
+* ba44fd1 improve tpcc_initializer.hpp
+* 5d3df4f change CMakeLists.txt
+* c4a7ec4 rm tpcc_initializer.cpp which looks like empty.
+* 6d00704 delete garbage files of CMake.
+* da7e3d9 use string#+ instead of strncat()
+* c04f0f0 delete DBx1000 code in payment.cpp
+* caf5589 update submodule.
+* c8d8e0e update bootstrap_mimalloc.sh
+* 8fdfc9b update submodule of mimalloc
+* 952ece7 remove third_party/mimalloc
+* 4258889 delete river from CMakeLists.txt
+* a4cb63d delete river-x
+* 4635550 improve value alignment.
+* 9e7ea86 improve aligned allocator test.
+* 9ef7acb improve allocator test.
+* 289bf84 add update txop.
+* 5094808 update for tx update operation.
+* 1b96bf8 fix stock_num to MAX_ITEMS; reduce num of threads for Stock table
+* 06aeaf6 unify Warehouse code block in paymanet
+* 67901a0 ditto
+* 5829088 unify Customer code block in payment
+* 7a0394e prepare for update operation; rename strkey
+*   076bdb2 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * cbb2bbc need separator to table key
+| * 2d5baab set unused item number when rbk==1. disable by_last_name for test.
+| * d5b04e8 original -> ORIGINAL
+| * 66efdd2 stock original
+| *   cadef1a Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| | * ff2d2de fix build_script.sh
+| * | 98951a1 add original
+* | | 30ed3cd improve cmake structure and fix bug about new-delete-mismatch.
+| |/  
+|/|   
+* | d2d4e97 rename directory.
+* | e598afa add aligned_allocator_test.cpp
+* | e1035f7 create custom allocator.
+* | 94bd9ce Merge branch 'master' of github.com:thawk105/ccbench
+|\| 
+| * da71709 fix random values
+| * 0b435ec add C_PHONE
+| * 13987f5 90% GC 10% BC
+* | 9401132 add sort codes.
+|/  
+*   3af55b6 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * 7b392f4 add db_insert to Stock table
+| * 00456f5 fix creating key for Stock table, fix types for S_W_ID, S_I_ID
+| * 7cdc063 fix commit status checking
+* | b400f6e change test file name.
+|/  
+* 625be42 improve session management.
+* d86f9da fix pre-commit mistakes.
+* 6c33133 avoid bug.
+* 83bd513 add alignment requirement.
+* 60829d2 improve memory management.
+* 8e3905c bug fix.
+* 060637f try bug fix.
+* 0c8a2d0 improve initializer.hpp
+* a12f992 improve codes.
+* 655db06 rm unused files.
+* 0b6f955 add itme db.insert
+* 39fc241 erase unused code
+* 04e9aee add secondary index
+* 0e9a48d add codes.
+* bd63a67 bug fix
+* 8cfc44f bug fix
+* eeebb86 bug fix
+* 44bf4d5 improve tpcc workload
+* 71afcf7 improve history-key-generator.
+* 7acd229 improve load_customer.
+* c65a480 change order of args of load_customer.
+* 35071d3 improve load_stock
+* e0d6ca5 improve initializer::load time by parallel build.
+* 258558a fix pre-commit.
+* 96af7bc improve initializer.
+* 03b9755 refactor silo_ext/tpcc/tpcc_initializer.hpp
+* 7e11ceb fix typo.
+* 89c15d9 trim debug code
+* 5092b22 HistoryKeyGenerator should be maintained in thread
+* 57866d5 fix displayParameter
+* 7d3ba12 fix ID_START
+* bbd6a82 avoid abort after showing option
+* 52c48d7 generate key using TPCC::HistoryKeyGenerator
+*   7452d68 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * e1a0634 ID_START=0
+| * d23fbb8 add leave() to neworder(),payment()
+* | 5b4b751 implement load_* etc.
+|/  
+*   84f48f2 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| *   280559c Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| * | 938b47a update submodule masstree.
+* | | 8d6a3d6 add null terminator
+| |/  
+|/|   
+* | 2659e8c char* -> std::string avoid memory leak
+|/  
+* 39c8ffa fix coding style
+* f6e88eb update submodule.
+* 23b0351 add codes about init/fin/enter/leave for tpcc bench.
+* a3c7511 debug tpcc_initializer around nurand. This version can build.
+* df09eeb debug now.
+* 49deb03 revise neworder
+* 5557a61 revise neworder
+* 1fe42ed connect run_[new_order,payment] from silo_ext.cpp
+* 498c64a improve silo_ext.
+* 565f686 improve neworder file based on linter. fit the types of left operand and right operand.
+* 604a305 improve neworder file based on linter.
+* 20dae0d neworder revision
+*   c1c1c2a Merge branch 'master' of https://github.com/thawk105/ccbench
+|\  
+| * a3457fb update CMakeLists.txt, move tpcc_initializer.cpp into tpcc directory, move include/interface* into interface directory, and reduce light warnings.
+| * 62e83da update CMakeLists.txt
+| * 6c7603e new file: silo_ext/tpcc/payment.cpp
+* | fffde3b neworder
+|/  
+* 9f42825 working to build codes...
+* 422209e move neworder to tpcc dir
+* f5be757 move tpcc_initializer & tpcc_tables to tpcc directory
+* 7e7c496 mv tpcc_query files to tpcc/
+* 967c318 move interface source files to interface directory and make directory of tpcc.
+* 2dc0a34 implement history createkey
+* acede1a implement order_line initializer
+* bb9bbab implement order initializer
+*   aa3209e Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * 8446a36 succeed to compile neworder, but still I need check its correctness
+* | bd97834 fix c_data
+* | 84d2555 implement history initialization
+|/  
+* 70880d8 implement customer initialization
+*   2f65d59 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * 70ca56f change command-line flags for TPC-C query
+| * de2069f fix to abort transaction
+| * 27d840d success to compile neworder (only the first sql)
+| *   d2ede3e Merge branch 'master' of https://github.com/thawk105/ccbench
+| |\  
+| * | 985f0cb add neworder, not yet compiled. Just a test
+* | | 6c24ff8 implement district
+| |/  
+|/|   
+* | 8ac06aa tpcc_initializer implent item stock
+* | 07627c9 implement tpcc_initializer warehouse
+|/  
+*   b858926 Merge branch 'master' of https://github.com/thawk105/ccbench
+|\  
+| * b7d092b add HistoryKeyGenerator.
+| *   8e62065 update tpcc files.
+| |\  
+| * | e51d389 update tpcc_initializer.hpp/tpcc_tables.hpp.
+* | | 31876ba revise river-2.cpp
+| |/  
+|/|   
+* | 726fdd2 add river-2.cpp
+* |   8cd97af Merge branch 'master' of https://github.com/thawk105/ccbench
+|\ \  
+| * | b754321 fix TPCC::Query definition etc
+| * | 6d2482a fix to build silo_ext.exe successfully
+| * | c109e8f copy result.cc util.cc atomic_tool.hh common.hh result.hh util.hh from silo directory
+| * | cb1143b copy from silo.cc to silo_ext.cpp
+| * | 94931f5 typo
+| * | dd6904a update tpcc_query. new class: TPCC::query::Option, minor fixes
+| * | 465bd85 checkout river.cpp
+| * | 73091d6 tpcc_query.cpp
+* | | 440e9fc add river-2.cpp to CMakeLists.txt
+|/ /  
+* | b49c771 avoid confilict river.cpp
+* |   796d94e update river.exe insert & search
+|\ \  
+| * | 67493a9 river.cpp
+* | | 85be52a update river.exe insert & search
+|/ /  
+* |   acce96c Merge branch 'master' of https://github.com/thawk105/ccbench
+|\ \  
+| * | e4e935f mock run_payment
+| * |   efedabf Merge branch 'master' of github.com:thawk105/ccbench
+| |\ \  
+| * | | 9492eff avoid conflict
+* | | | ec57c33 two new files
+| |/ /  
+|/| |   
+* | | 92c97cb bug on load
+* | | 66263d9 river.cpp
+* | | f2bd916 test river.cpp
+* | | a2a8fe2 testing ccbench core
+| |/  
+|/|   
+* | 60117ff update build script
+* | 87dff83 update build_script.sh.
+* | 40dac23 update script.
+* | 5e444c4 add google test build script
+* | 74793fe silo_ext:: update unit-test.
+* | f58c797 improve memory management around masstree.
+* | 7b43292 update dev_test and unit_test
+* | 083d75a Merge branch 'master' of github.com:thawk105/ccbench
+|\| 
+| *   da2390a Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| * | 155fb03 modify. tiny
+| * | 78cbdd4 space for null terminater
+* | | 9bb9bf6 debug silo_ext.
+| |/  
+|/|   
+* | 0f9e2ee update silo_ext
+|/  
+* b27d26e update submodules.
+* cc0233a add submodule googletest
+* 2d054cb improve silo_ext
+*   1fe54a0 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * bb75990 fix Query::generate()
+| * e2d3cec add tpcc_query
+* | 7b1c18a improve silo_ext
+|/  
+* f14bdca update silo_ext.
+* ef8cc29 update silo_ext.
+*   6e959a3 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * 5b1fdc9 Add files via upload
+* | 53d15ee update silo_ext
+|/  
+* 21ae978 remove unused files and these will be swaped for new files.
+* de9659c update silo_ext
+* 30548c1 update silo_ext
+* 9981cae update silo_ext
+* 1dc7a72 remove garbage files.
+* 459cfd6 add silo_ext
+* 757687f improve masstree_wrapper.
+* 552a1d7 improve masstree_wrapper.
+* 4bb0b68 improve codes.
+*   fb2b0b0 Merge pull request #8 from KoseMasu/master
+|\  
+| * ec43e67 bug fix
+|/  
+* 52e9d41 fix README.md
+* 7688feb adapt tictoc's cmake
+* 4d0c8df adapt ss2pl cmake.
+* bb3964c rm si's Makefile
+* cfa64a7 adapt si cmake.
+* 3b5e293 adapt mocc's cmake.
+* 46f1f9d adapt ermia cmake.
+* cbcb633 rm ermia's Makefile.
+* a1c3ee5 fix README.md
+* 61aeec1 fix README.md
+* 068ab00 adapt cicada's cmake.
+* 04d9ae9 rm cicada's Makefile.
+* e0fbaf9 update README.md
+* 3aa6dd0 update README.md
+* fe29a6f update  README.md
+* 3ed438b update silo::CMakeLists.txt
+* c4f61c3 add cmake/files.
+* 18e5771 remove Makefile of silo.
+* 7ec375b add CMakeLists.txt for silo.
+* 7c5e9f3 improve silo.
+* efec90d remove using namespace std.
+* c711bf0 improve codes.
+* b17e52b simplify Makefile about masstree building.
+* 50960d4 update submodule.
+* b0e2217 fix Makefile.
+* 915e87a simplify silo's Makefile.
+* 56c5e30 update shell script.
+*   007d7a1 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * 9d7e8d7 Update README.md
+| *   12fca70 Merge pull request #7 from jnmt/occ
+| |\  
+| | * 7a8fe9f [occ] Add readme and masstree option etc.
+| | * 5c74d3b [occ] Add K&R OCC implementation
+| | * 7b02060 [occ] Fix to run w/o concurrency control
+| | * 29ae0e8 [occ] Copy base files for K&R OCC
+| |/  
+* / 4f6dd11 change name of sv_format.
+|/  
+* b39cf77 add sv_format.
+* 785d6ba format code.
+* 5a6f58a submodule update.
+* 842900b (origin/analysis_paper) add pre-verify before pause at no-wait opt.
+* bfe7c52 update tictoc optimization outputs.
+* e1d2402 add _mm_pause at spin wait and fix tictoc-no-wait.
+* 3cefc74 update ycsb-xth.sh script and README.md
+* 480826c reorder macro of tictoc.
+* f0c4e69 fix of NO_WAIT opt and make format.
+* d169e51 fix of NO_WAIT opt.
+* dd0015e update README.md
+* be29349 update README.md
+* 1dfee64 update README.md
+* 5142f21 update comments.
+* de41c8c update README.md
+* 5ffed89 README.md update.
+* 82a3694 updating mocc comments now.
+* 48afb88 update comments
+*   9c2cb4f Merge branch 'master' of https://github.com/thawk105/ccbench
+|\  
+| * 6c1bc28 Improved ERMIA's comments for readers.
+| * b4eef33 Improved Cicada's comments for readers.
+* | fb890b1 update comments about searching local set.
+|/  
+* 0f1ee7f update comments.
+* ccb92b1 tictoc use gflag/glog.
+* d919227 ss2pl use gflag/glog.
+* 95fe517 si use gflag/glog.
+* 499d0a0 mocc use gflag/glog.
+* 09a8885 ermia improve.
+* f6d7731 ermia use gflag/glog.
+* 95c68d3 update cicada's README.md
+* 25f45b8 cicada adopt gflag/glog. That around silo is updated.
+* 775cbae tictoc make format
+* 7d335ba update about backoff and maintain codes.
+* 8c3a838 update README.md
+*   fe7f7ef Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * a63147c fix.
+* | aa90efa ss2pl README update.
+|/  
+* 80cc1cc cicada README.md update.
+* 9fc1c23 SI's README.md update.
+* 79dd6ff si README update.
+* 7d569f9 silo, output optimization parmeters at normaly processing.
+* 2c9d356 fix silo.
+*   d1eea6a Merge pull request #5 from thawk105/vldb
+|\  
+| * 4db077d silo adapt google gflags.
+| * cf0bc4c script update.
+| * 0e07a98 improve script, result.cc
+| * 04cdabd add KEY_SIZE and VAL_SIZE for ShowOptParameters function.
+| * f1cc4b7 ShowOptParameters function is installed many protocols and fix appropriately.
+* | 3fccf69 Update README.md
+* | 213cc73 Merge pull request #4 from thawk105/vldb
+|\| 
+| * d7e16b2 gc measurement udpate.
+| * 4113b18 cicada, do gc at abort.
+| * 57cac98 add root/include/delay.hh
+| * cbe7f20 save
+| * cc698f5 silo, tictoc, ycsb-xth.sh update.
+| * ff51ef9 save
+| * 374e783 update silo
+|/  
+* e579c25 update tictoc script
+* a4523cc tictoc, add ShowOptParameters() function.
+* 558e0f6 improve tictoc's code.
+* 421d2f0 update
+* 0c0b6ca many update
+* 81778ed update README.md
+*   e34df34 Merge branch 'master' of https://github.com/thawk105/ccbench
+|\  
+| * 5680091 Create LICENSE
+* | 240b7f5 add gflags and glog, and it will implement command line options using these.
+|/  
+* a4694e9 add include/compiler.hh
+* 03f5e15 update README.md
+* 96a4b37 update
+* c9e1ae0 ERMIA, MOCC, SS2PL
+* 16afa74 ermia logic fix.
+* bff8ae3 cicada
+* 77cb454 add script ycsb-xth.
+* 90d87ff ss2pl can use backoff.
+* 2b30647 silo can use backoff.
+* 0b3528e si can use backoff.
+* 8dd5a99 mocc can use backoff.
+* c244af8 ermia can use backoff.
+* e863e34 tictoc can use backoff.
+* 13d39de cicada's backoff, revise
+* c14eecc backoff revise.
+* d80ab89 silo
+* c28743c silo implement no-wait opt.
+* 4efcc9a all cc
+* 00ea07b workload generator
+* 40dfefa update Makefile
+* 1493eec mocc, tictoc mocc : add ycsb-xth script. tictoc : bug fix of Makefile. transaction.cc, early abort が多いため，sleep できていなかったと考えられる． 従って，sleepを冒頭に置いた．
+* e9081f3 cicada, tictoc, silo. cicada : util.cc から remove_tree を消した．remove_tree の実装が消えていた． tictoc, silo : read phase に遅延を挟む実装をした． x 軸が thread のスクリプトを実装した．
+* e6d43f2 Makefile revise.
+* d04331e Optimization option point O3.
+* 8ac51e6 script update
+* 0ecc018 revise pow_test.cc
+* a9f5384 instruction:
+* 2366bbd ss2pl, si:
+* c0d4698 add zipf_dist_test.cc
+* 9e3c5cb cicada fix:
+* f7e3183 Cicada bug fix:
+* 57983aa update ycsb-xskew.sh
+* 0a9495b 終了時の delete 処理．
+* fe4343e script update
+* 52ea584 script update.
+* 981efc0 si :
+* 1ae1be6 cicada : make format
+* f5d104f ermia, si:
+* a0bd451 ermia bug fix.
+* d710e34 fix ccbench/common/result.cc
+* c33dd8e cicada, si:
+* 7fa0f71 ermia TMT エレメントの事前リザーブと解析を機能追加． write がバグっている．
+* eae17db silo add displayParameter().
+* 969953a script update.
+* 7d7f982 cicada : later_version opt.
+* 53b1123 cicada brush up.
+* d215773 finish cicada's debug.
+* e3c3731 cicada continuing commit 変数は tx executor が持つのではなく，レコードが持つことが正しいことに気づいたため，それに関する実装．依然としてデバッグ中．
+* 376c39e cicada debug now.
+* ab457f2 add tbb and modify bootstrap.sh
+* 0380055 debug about rmw.
+* ef767ce tread, twrite までチェックした．validation 以降をこれからデバッグする． 現在 Cicada はバグっている．
+*   e34b908 Merge branch 'master' of https://github.com/thawk105/ccbench
+|\  
+| * 97ab322 update README.md
+| *   f0f2bef Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| * | 87676b5 update README.md.
+* | | 1a08004 all cc, ycsb-xrs script all cc : アボート後のリトライ時に実験終了判定を追加した．これはオーバーヘッドになるのでやりたくなかったが， レコード数100, 10 ops/trans, 224 thread のような競合が激しいワークロードで進行保証のないプロトコルが無限アボートをして実験が終わらないことがある． 従って，公平性のため all cc に追加した． ycsb-xrs script: read ratio を配列にすることで，効率よく ABC を実行できるようにした．
+| |/  
+|/|   
+* | 482b185 Merge branch 'master' of https://github.com/thawk105/ccbench
+|\| 
+| * c1a3caf update README.md
+| * 07c7a77 delete setting.sh, update bootstrap.sh
+* | d1c9f54 delete setting.sh, update bootstrap.sh
+|/  
+* 26e1fca update bootstrap.sh, add setting.sh
+* c34c2e9 bootstrap.sh, add update of LD_LIBRARY_PATH.
+* 7c014ff Makefile を新しいディレクトリ構成に適応した．
+* 6d3c7cb update bootstrap.sh, cicada を新しい形式に適応．
+* 0052c54 add ccbench/bootstrap.sh
+* 78e7b49 submodule を ssh から https に変更した．
+* 790aaed mkdir ccbench/third_party. masstree と mimalloc を third_party 下に移動した．
+* e484d9c remove code of using TBB scalable_allocator.hh
+* 08c7bcd add transaction_table.hh
+* c54f8c9 use mimalloc.
+* 831f381 ermia
+* e91bb33 si reduce code.
+* 622361c script update
+* 329188b ermia, si
+* 66ac787 SINGLE_EXEC の位置を変えた．
+* 6cb5829 silo PROCEDURE_SORT 切り替え追加.
+* 455a73d make format
+* 9060e0e cicada INLINE_VERSION_PROMOTION 機能追加. Makefile で切り替え可能．
+* d7f319e cicada, result result: ワークロードジェネレーション，read/write operation latency, validation latency, gc latency を除いた other work rate を算出するようにした． cicada: pre reserve version 機能を追加した．これは実験開始前にあらかじめバージョンをこしらえておくことで，実験実行中のバージョンのためのメモリ確保によるメモリアロケーターへの負荷を軽減する目的．
+* c0b76ad result
+* c622c2a cicada
+* ce2c9d4 all & cicada all : ccbench/include/util.hh に ccbench/common/util.cc から makeProcedure を移行． makeProcedure に計測埋め込み． cicada : ycsb-xgci.sh を修正．
+* 862cab8 cicada
+* 573245e mocc, silo, ss2pl, tictoc 実験関数の統一．leader thread にもトランザクション処理をするように実装．
+* 4210b19 ermia 前回コミット時に記述した内容のデバッグ終了．
+* 0dd760f si debug. commit() 関数において，lastcstamp の TMT に対する更新が共有カウンタ二回触るモードでしか有効になってなかった． 共有カウンタ一回しか触らないモードでは有効ではなかった． 従って，実験時間の最後のトランザクションで commit() して終了したワーカースレッドが作成したバージョンに対して， 後続してアクセスを行うトランザクションが無限アボートを起こしていた．
+* ed50a85 cicada, ermia, si cicada : 無駄な部分を削除．改善． ermia, si : バグってる．リーダースレッドを なくしたため, thread id 0 で何か意図しない挙動が発生してると見られる．
+* 277a257 cicada Result クラスの修正． leader thread にもトランザクション処理をするように実装． 実験関数の修正．(main, worker)
+* 5b844b3 update README.md
+* 5643321 modify ycsb-xskew and modify TicToc's Makefile.
+* 239794f backoff
+* 5125b9c cicada implement contention regulation.
+* 57ae6dd all cc
+* 9d423fe MVCC
+* 5e0ac05 ycsb bench x 軸に value size を取る実験スクリプトの修正．
+* 5aa5fad include, instruction google style に適用した．
+* 614fe50 google coding style. stable version. これから共通includeの修正に入る．
+* 2ae392c all cc protocols 全ての cc プロトコルで Result (分析） クラスの共通インターフェース化終了.
+* 51ea599 cicada, ermia -/include/result.hh, -/result.cc を削除し，共通インターフェース化.
+* 3165a3b ermia 分析インターフェースを全体向けに昇格中
+* cc0ddef tictoc, ss2pl アライメント計算式修正，コーディングスタイル修正．
+* 6d83819 silo silo までコーディングスタイル修正，アライメント計算式修正終了．
+* b1b9f2d コーディングスタイル修正
+*   2fa5c00 Merge branch 'master' of https://github.com/thawk105/ccbench
+|\  
+| * f4ed544 mocc ADD_ANALYSIS フラグによる計測内容スイッチを追加． Google c++ コーディングスタイルを適用に際して，クラスメンバはスネイクかつ末尾にアンスコ，構造体メンバはスネイクかつ末尾にアンスコなしにした．
+* | 0fb6192 mocc ADD_ANALYSIS フラグによる計測内容スイッチを追加． Google c++ コーディングスタイルを適用に際して，クラスメンバはスネイクかつ末尾にアンスコ，構造体メンバはスネイクかつ末尾にアンスコなしにした． アライメント計算式を修正した．
+|/  
+* a86ace2 cicada, ermia ccbench/include/result.hpp にも命名規則を適用した対応．
+* bc57b44 cicada ADD_ANALYSIS フラグが立っている時の余計な出力をしないようにスイッチした．
+* 36c9b4f ermia アライメント計算式を修正． メンバの命名規則として，末尾にアンダースコアを付加．
+* 648d266 cicada アライメント計算式を修正． メンバの命名規則として，末尾にアンダースコアを付加． ADD_ANALYSIS フラグによる詳細分析計測のスイッチ．
+* 1e00cdb add tree_traversal analysis.
+* 7c2f323 mocc : install switch of TEMPERATURE_RESET_OPT.
+* a56f01a mocc, per page temperature statistics.
+* 2ced223 revise: 全てのプロトコルにおいて，オペレーションを回すメインループのイテレーション実装を変更・統一． 命名規則を整備．クラスメンバは Google c++ style に合わせて末尾にアンスコ． MOCC : per page temperature.
+* e6399a1 tictoc : add switch about NO_WAIT_LOCKING_IN_VALIDATION. tictoc & silo : revise ycsb-xval.sh
+* c143a08 tictoc
+* a9cec1c silo
+* 18e00eb update for measuring extra read and validation phase rate.
+* 6fdd637 silo
+* 42c889e update shell script
+* 3454de2 tictoc
+* 5efc311 tictoc
+* 634d59b camel to snake_case
+* 471a07b tictoc revise.
+* eed39d8 all cc adopt display_rusage_ru_maxrss().
+* f222f53 display_ru_rusage_maxrss.
+* 50b39e5 add ycsb-xrratio.sh
+* 42e603d add ycsb-xope.sh
+* c90d28f rename
+* c97efdd cicada
+* 31a8259 tictoc
+* 759e467 update about try-catch
+* 7181175 debug cicada/util.cc
+* c2c3204 update
+* 6f49345 ycsb-xval.sh
+* e38b871 update ycsb-xskew.sh
+* c221d72 add ycsb-xope.sh for mocc, ss2pl and update allcc's script.
+*   fd045ab Merge branch 'master' of https://github.com/thawk105/ccbench
+|\  
+| * 745aa58 modify README.md
+* | 54bf113 debug for include/procedure.hpp
+|/  
+* cbf2603 modify include/procedure.hpp.
+* 48a10c2 ss2pl implement normal mode.
+* a428b7e save
+* 85a8331 madvise for allcc and do micro revise.
+* 7ae82ca micro revise.
+* 698e776 save
+* e55cef6 revise.
+* fe84af4 rename
+* 9514ef3 ss2pl revise.
+* 04fcf28 fetch_add.cc revise.
+* 8c61503 add ycsb-xskew.sh
+* c166a50 rename
+* 3d8a4d8 ycsb-xrs.sh debug.
+* 80cc964 ycsb-xrs.sh update.
+* ae8db44 ss2pl debug.
+* 01048eb finish revise for experiment about tree traversal problem.
+* 4ca31ef si revise.
+* 64eb003 mocc revise.
+* aaecb0b ermia revise.
+* 5a63d56 add include/op_element.hpp, cicada/include/cicada_op_element.hpp
+* 07c5f55 debug
+* 0d1bf91 cicada adopt masstree.
+* a3a09cf ermia adopt masstree.
+* f3c864e mocc adopt masstree.
+* 2db7683 si adopt masstree.
+* 9336780 silo adapt masstree.
+* d4c2c74 tictoc adapt masstree.
+* 741c22b 引数にタプル数の指数を与えるようにした。アクセス先の剰余計算を省いた。
+* e9e7b5a debug. &->%.
+* 05e3537 unit-mt.cc
+* 8a3381b ss2pl
+* f6f19c7 add MakefileForMasstreeUse masstree_wrapper.hpp
+* 0663de0 implementing masstree for ss2pl.
+* a7b3b45 revise ss2pl
+* 8b3c2f8 revise makefile
+* 898eb8c add test of unit-mt2 executing test using myrecord in masstree.
+* 4d97f62 implement put test.
+* 87588bb separate make_tree from get_test.
+* d503fd2 add get test.
+* e48093f add test script
+* 464e72b revise unit-mt.cc
+* f0b72cd revise insertion test.
+* c3ea160 revise membench.cc
+* 6af26c2 reduce file.
+* 78842c9 mass tree 単体テストの切り出し．
+* d9072a6 revise gitmodules.
+* a8568a3 revise README.md
+* a210410 add masstree
+* 1979c28 remove third_party/masstree-beta .
+* 2808d55 測定方法の変更
+* 149a268 si
+* 2ba6b4b cicada use scalable_allocator for stl about garbage collection.
+* 3fc466f use pipe option for Makefile.
+* a7f2e48 revise common/util.cc, instruction/membench.cc.
+* 54b4a9f modify README.md
+* 7bf5420 implement bench
+* 1350d5a revise membench.cc.
+* 74ba8ac revise util.
+* c87a4de add xorohsiro.cc
+* aa9d620 add rdtscBench.cc
+* d0566bd revise membench.cc
+* a5dcb5e revise membench.cc.
+* e5884a4 reduce tictoc's codes.
+* 7823471 reduce SS2PL's codes.
+* 9144fed rdtsc() -> rdtscp()
+* 8da1464 reduce SI's codes.
+* ebf4f03 add rdtscp.
+* caa5017 add membench.cc
+* 1ec62d1 memory ベンチマーク実装．
+* d0b8da5 reduce MOCC's codes.
+* 10297ff cicada,silo,ermia revise.
+* 42d97c2 revise cicada, silo.
+* 2bb63f0 reduce ERMIA's codes.
+* c2b5652 reduce Silo's code.
+* a06b033 reduce Cicada's codes.
+* 564362f Cicada
+* 5033015 Silo
+* 8ec5999 silo
+* 56bf221 all protocol
+* d5c7b25 setThreadAffinity move.
+* 6fe8033 make ccbench/include/string.hpp
+* adf2c7e writeValGenerator move
+* e45af97 silo revise
+* 9704931 si
+* 93ae54e cache test
+*   2044a92 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * b99b831 ycsb
+* | ef6bf27 instruction
+|/  
+* 4ac6ce0 mocc, silo
+* 90d11aa mocc, silo, tictoc
+* 68dbfbb all cc
+* 07e52b1 silo, mocc
+* 14c7a70 silo script debug
+* 1e9d850 silo script debug
+* 754924c tictoc script debug
+* 228c531 ermia script debug
+* f6181b5 ss2pl, tictoc. HardBD データ取り直しに際して，スクリプトフォーマットを調整
+* 7f7fa04 cicada, ermia, mocc, si, silo.HardBD データ取り直しに際して，スクリプトフォーマットを調整
+* fc15304 cicada
+* 2e66981 cicada
+* ce5ab5d cicada
+* 11bbff9 cicada
+*   2887376 Merge branch 'master' of https://github.com/thawk105/ccbench
+|\  
+| * 0e94a0e silo
+* | b4e0e1b cicada
+|/  
+* dc25897 improve
+* 3e5311d mocc
+* eb4dcaa mocc
+* 80eb176 mocc
+* 00d9995 mocc
+* 8fe20db silo, ss2pl, tictoc
+* fe7761f silo, ss2pl, tictoc
+* 6978e6b cicada, ermia, mocc, si
+* 5ae1984 ermia, cicada ermia : read / write 混合ワークロードでのバグを解消． cicada : read only でも memcpy によるオーバーヘッドを意図的に加える．
+* bc3b4c5 ermia's read operation
+* 6ff7aa4 Darwin, Linux
+*   d3ae049 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| *   1a38212 Merge branch 'master' of https://github.com/thawk105/ccbench
+| |\  
+* | \   8afb53b Merge branch 'master' of https://github.com/thawk105/ccbench
+|\ \ \  
+| |/ /  
+|/| /   
+| |/    
+| * aaa0e75 cicada
+* | 52cb525 memcpy
+|/  
+* 6d5c393 remove all protocol's ycsbBC
+* 3c6da39 all cc
+* 87c4f5b mocc
+* 6f3076c ermia
+* 7da6ce9 cicada
+* e1102bd RMW
+* 39e9a4f RMW
+* d3bc6e1 TicToc
+* 5865697 MOCC
+* 8a57129 ycsb
+* 951daa4 save
+*   e1a3ba9 Merge branch 'master' of https://github.com/thawk105/ccbench
+|\  
+| * 05c79e7 si
+* | 93fac7c si
+|/  
+* 6a5948a move ss2pl/include/lock -> global include/rwlock.hpp
+* 87e7c10 si
+* e33dfd4 インデントをタブスペースに変換
+* d78d1f8 all cc
+* 9290597 TicToc, SS2PL ファイルの位置を調整
+* 180dd64 MOCC, ERMIA
+* 640dda2 path of ermia move.
+*   d809b65 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * 9399ec4 revise cicada/ycsbC.sh
+* | be4222d revise cicada/ycsbC.sh
+|/  
+* acbfb8a revise cicada/ycsbB.sh
+* 0b8c8e1 ycsbA, B.sh of cicada
+* d68d3ec save
+* f421b0d Makefile revise
+* 19ed413 save
+* fef87d9 save
+* dccbabf position of cicada replacing
+* 8e977de save
+* c1a691d position of silo replacing
+* 9022c10 silo move
+* 5ca584b silo
+* 5bdb912 ermia optimise, add script
+* 8fb2bbf ermia
+* a28e96d cicada の一部スクリプト．
+* 95f07b3 save
+* 6050554 ycsbA, the axis of x is database size, the axis of y is cache-miss rate. script.
+* 9c2258c save
+* 960f9bf save
+* f8835cf cicada
+* 5e8a17e delete nocc
+* e4e2a50 ermia
+* 9ce4b1c implementing snapshot isolation like ermia.
+* 7875877 ermia
+* 198505c snapshot isolation : delete all old files.
+* 9539f0b cicada, add ycsb script
+* d6cff0e cicada, ermia : micro revise. mocc, silo, ss2pl, tictoc : implement ycsb.
+* 08ed7f9 ermia
+* e37d596 cicada
+* 6de1e85 cicada, ermia
+* 9e06d1b cicada
+* dde3ea0 cicada
+* 349c735 cicada
+* 72df949 tictoc
+* e861708 ss2pl
+* 22bc584 silo
+*   282e628 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * 203bb12 mocc
+* | 0ebd1ab mocc
+|/  
+* 168e646 mocc
+* d936758 mocc
+* df76d47 cicada
+* 93e123e cicada
+* 0df722d ermia
+* 8620cf8 ermia
+* 5442b93 Makefile
+* 10f8992 ermia
+* 8e57f96 ermia
+* af0fea7 ermia
+* 6100625 ermia
+* 6692242 ermia
+* c05ed8e ermia
+* 1b9b555 Readers bits, modify
+* ae11170 MQL lock
+* b63cca1 MQL
+* 630d2a9 MQL
+* 5c1c8b7 MOCC
+* 810cc11 MQL
+* 8e734e2 MQL
+* c762e62 MQL
+* 118559b SS2PL
+* 76a1d3e MQL
+* 7e5d3be MQL
+* b62b4e4 MQL
+* 45ace38 MQL
+* 5c34e2c MQL
+* 05139c3 MQL
+* e304d03 MQL lock
+* af361cb save
+* ae348fe remove data
+*   94bbf48 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * fa560c2 Remove data
+| * aec7428 add some data to 20181002
+| * fee1697 rm data/setting.plt
+| *   996531c Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| * | 19659f5 save
+* | | 9c4ff2a Debug about data
+* | | 8d799b9 MQL of MOCC
+| |/  
+|/|   
+* | 9f2112c cicada, debug.
+* | a5355d7 tictoc, rm makeProcedure.cc makeDB.cc
+* | d3b05a9 save
+* | cba4134 Merge branch 'master' of github.com:thawk105/ccbench
+|\| 
+| * e4c0040 save
+| * adfda25 save
+| *   2bc309e Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| * | d602594 add l1cache.plt
+* | | a96292b save
+| |/  
+|/|   
+* | c594887 Merge branch 'master' of github.com:thawk105/ccbench
+|\| 
+| * 9047b11 save
+| *   635e927 Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| * | 1371f1c save
+* | | da8ccc9 silo, style change about global variable
+| |/  
+|/|   
+* | 5cb80dd cache analysis
+* | f6dc8b9 save
+* | b5bbe5a Merge branch 'master' of github.com:thawk105/ccbench
+|\| 
+| * 7810783 README modify
+* | d6f0217 saveg
+|/  
+*   e1e82fc Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| *   a3b20d6 Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| * | 8b46670 data update
+* | | d20798a save
+| |/  
+|/|   
+* | a1ddb9c mocc, making mql now
+* | c5df4e0 rts update ratio, survey
+* | 585af83 silo, update
+* | c08bd69 mocc modify
+* | f25f715 mocc update
+* | 2205565 mocc modify
+* | 606a6dd silo, global_epoch, update
+* | ec199fa Merge branch 'master' of github.com:thawk105/ccbench
+|\| 
+| * d26441f data/20181002, set notitle
+| *   7aa966d Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| * | 45ca9c1 20181002, data, add
+* | | 0c82d76 mocc, update, change the way of reseting the temprature
+| |/  
+|/|   
+* | b7f00dd cicacda, NLR + Group, debug
+* | b4341ca remove march=native from Makefile
+|/  
+* 7258141 data/20181002 add
+* fb38b25 tictoc, script
+* b83c392 modify test.sh, tuple200, 1m
+* 6b1a4a8 cicada, logging, blush up
+* 75db46d cicada, modify
+* d08a8c9 cicada, reduce a number of atomic-load
+* 9e693b4 mocc, update
+* 9f8e20f silo, tictoc, mini modify, change comment
+* 2898e6d save
+* 7e9a9e2 silo. use union and bit field for timestamp
+*   9b1b777 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * c3428bc setting.plt, tuple200, read80%, read-only, set key left top
+| * a34871e modify setting.plt, remove r-w-mostly
+* | 7d60208 ermia, change the way of finishing
+|/  
+* c7efabe ermia, tuple100, write-only, debugging
+* 79178dc modify
+* e78520c modify test.sh
+* bf97d4d very large update
+*   636b215 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * 1ad7b1f modify setting.plt
+* | 09b14de cicada, unstable_workload comment out
+|/  
+* d4451ed mocc, about counter and way of measurement and lock.hpp
+* 99e5b87 CC, include/random.hpp, alignment
+* 263e9e7 mocc, ThlocalEpoch, alignment
+* e76b842 silo, ThlocalEpoch, alignment
+* 13991f5 ermia, unstable workload implementation
+* 42d0be4 cicada, unstable workload implementation
+* b9bc2fb modify
+* 91c505c mocc, modify
+* 07e5766 ermia, modify
+* 9eace25 cicada, modify
+* 96d48a1 tictoc, change the way of generating workload
+* e2c7299 ss2pl, change the way of generating workload
+* 855420e mocc, makeProcedure modify
+* 2dca3e4 silo, change the way of generating workload
+* 449a00d mocc, change the way of generating workload
+* 99d9a06 ermia, change the way of generating workload
+* 00606d9 change the way of generating workload, cicada
+* dbad870 xoroshiro in cc, use splitmix
+* 639f527 add xoroshiro2.cc experiment
+* 64d11a5 test about xoroshiro
+* c332ca0 cicada, logging
+* 99a3422 use Xoroshiro128Plus
+* e8e0918 ermia, read/write set use vector, modify
+* 2041972 mocc, use Xoroshiro128Plus
+* 6b6c7bb tictoc modify
+* bba57d5 README.md modify
+* ff148f2 ss2pl, tran.cc, add test code about locks
+* 65f79a0 tictoc micro change
+* 4364295 tictoc, transaction.cc, store(pre_tsw, relaxed); store(tsw, release);
+* 5084d71 memory order optimise
+* 45cc606 modify README.md
+* ca1ada0 tictoc, no-opti implement
+* 8195f33 tictoc debug now
+* 23b6513 it will modify to use union, bit field
+* c26fdb3 silo modify, add tictoc (implementing now)
+* d6d5e14 modify READ.md
+* c159367 SI is making
+*   ba56931 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| * bb0ae50 modify setting.plt
+* | bc52284 make frame of snapshot isolation, remain implementation of tx execution
+|/  
+*   5bd73a7 Merge branch 'master' of github.com:thawk105/ccbench
+|\  
+| *   37ec6b3 Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+* | \   e95b766 Merge branch 'master' of github.com:thawk105/ccbench
+|\ \ \  
+| |/ /  
+|/| /   
+| |/    
+| * c249dbc mocc, implementation
+| * 7932bd1 cicada, use _mm_pause()
+| * b70a258 ss2pl, include, alignment
+| * 1982021 cicada, include, alignment
+| *   41f6d8e save
+| |\  
+| | * 33d70da ss2pl, modify
+| * | 1f99cb0 ss2pl, modify
+| |/  
+| * 2ce9455 cicada, modify
+| *   bd75f1a Merge branch 'master' of github.com:thawk105/ccbench
+| |\  
+| * | 8a051b0 silo, display expand
+* | | 1767390 modify setting.plt
+| |/  
+|/|   
+* | c5535cd modify setting.plt
+|/  
+* 33807c2 cicada, optimise. is the result wrong? error is nothing.
+* 3d34c26 Cicada modifing
+* 1727bff Silo brush up
+* 26acd94 mocc debugging
+* 8932854 failed_verification が原因でバグが発生する
+* daa4063 mocc, lock implementation, next is commit protocol
+* e886883 ERMIA, remove Warning, improve SI
+* 052c741 mocc rm Warning
+* e0b4eb0 add README
+* f981a8c add SS2PL
+* f31c4c4 add Silo
+* fda8f53 add NOCC
+* 994d6a1 add MOCC
+* 1bef76a add Instruction
+* 721a257 add ERMIA
+* 57fbbcf add Cicada
