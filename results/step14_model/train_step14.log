@@ -1,0 +1,11 @@
+loaded 48 workloads x 12 combos; features p=14
+LOWO-CV ridge_interaction    RMSE(non-none)=0.2033 (1s)
+LOWO-CV rbf_kernel_ridge     RMSE(non-none)=0.1585 (21s)
+LOWO-CV small_gbrt           RMSE(non-none)=0.2839 (84s)
+LOWO-CV workload_agnostic    RMSE(non-none)=0.4410 (0s)
+selected: rbf_kernel_ridge
+N=12: holdout RMSE 0.2903 +- 0.0474 (d: 0.4440)
+N=24: holdout RMSE 0.2298 +- 0.0317 (d: 0.4334)
+N=48: LOWO RMSE 0.1585, 10-fold mean 0.1693
+wrote /home/wasanemon/project/astrolabe/results/step14_model/frozen_model.json, step14_metrics.json, report_step14.md (112s)
+exit=0

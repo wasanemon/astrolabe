@@ -1,0 +1,20 @@
+=== Syncing and Submitting Step 13 Training Job ===
+2026-12-23T07:03:19+09:00
+--- rbudgetcheck ---
+================================================
+GROUP             REMAIN    ESTIMATE     INITIAL
+================================================
+SFC               988.35        0.00     1000.00
+--- ccbench HEAD & workload files ---
+3ebad0c150914f9f4d6eaef0f55454c1a82527ea
+  49 /work/SFC/miyayu/astrolabe/workloads/step13_train_48.csv
+  25 /work/SFC/miyayu/astrolabe/workloads/step15_val_24.csv
+  74 合計
+--- qsub ---
+SUBMITTED_JOBID=72208.pbs
+    Job_Name = astrolabe_s13_train
+    job_state = Q
+    queue = gen
+    Resource_List.place = group=host
+    Resource_List.select = 4:ncpus=24:mem=124gb:ngpus=1
+    Resource_List.walltime = 04:30:00

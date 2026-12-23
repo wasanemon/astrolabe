@@ -1,0 +1,5 @@
+[CHECK 1 PASS] Static code audit & SHA256 freeze hashes verified.
+[CHECK 2 PASS] build_workload_feature_dict explicitly rejects non-none rows.
+[CHECK 3 PASS] Dynamic non-none poisoning test passed (max_diff == 0.0 across 1,152 cells, none == 0.0).
+[CHECK 4 PASS] LOWO-CV winner 'rbf_kernel_ridge' ({'ridge_interaction': 0.20326000236953337, 'rbf_kernel_ridge': 0.1584622303688188, 'small_gbrt': 0.28391012134281746}) and 10+10 frozen learning-curve models verified.
+[AUDIT PASS] Step 14 predictor passed all static and dynamic zero-leakage & integrity checks.

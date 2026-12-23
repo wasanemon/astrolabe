@@ -5,3 +5,5 @@ checker/check_trace
 audit/audit_step2_workload
 results/*/raw/
 results/*/calibrate_tsc
+__pycache__/
+*.pyc

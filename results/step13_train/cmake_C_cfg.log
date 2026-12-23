@@ -1,0 +1,60 @@
+-- The CXX compiler identification is GNU 14.2.1
+-- Detecting CXX compiler ABI info
+-- Detecting CXX compiler ABI info - done
+-- Check for working CXX compiler: /opt/rh/gcc-toolset-14/root/usr/bin/c++ - skipped
+-- Detecting CXX compile features
+-- Detecting CXX compile features - done
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD
+-- Performing Test CMAKE_HAVE_LIBC_PTHREAD - Success
+-- Found Threads: TRUE
+-- Found gflags: /work/SFC/miyayu/astrolabe/deps_prefix/lib/libgflags.so
+-- Found glog: /work/SFC/miyayu/astrolabe/deps_prefix/lib64/libglog.so
+CMake Warning (dev) at CMakeLists.txt:39 (find_package):
+  Policy CMP0167 is not set: The FindBoost module is removed.  Run "cmake
+  --help-policy CMP0167" for policy details.  Use the cmake_policy command to
+  set the policy and suppress this warning.
+
+This warning is for project developers.  Use -Wno-dev to suppress it.
+
+-- Found Boost: /lib64/cmake/Boost-1.75.0/BoostConfig.cmake (found version "1.75.0") found components: filesystem
+CMake Warning (dev) at /usr/share/cmake/Modules/FetchContent.cmake:1953 (message):
+  Calling FetchContent_Populate(masstree) is deprecated, call
+  FetchContent_MakeAvailable(masstree) instead.  Policy CMP0169 can be set to
+  OLD to allow FetchContent_Populate(masstree) to be called directly for now,
+  but the ability to call it with declared details will be removed completely
+  in a future version.
+Call Stack (most recent call first):
+  cmake/ThirdParty.cmake:54 (FetchContent_Populate)
+  CMakeLists.txt:47 (include)
+This warning is for project developers.  Use -Wno-dev to suppress it.
+
+-- The C compiler identification is GNU 14.2.1
+-- Detecting C compiler ABI info
+-- Detecting C compiler ABI info - done
+-- Check for working C compiler: /opt/rh/gcc-toolset-14/root/usr/bin/cc - skipped
+-- Detecting C compile features
+-- Detecting C compile features - done
+-- Found Git: /bin/git (found version "2.52.0")
+-- 
+-- Architecture: x64
+-- Performing Test mi_has_libpthread
+-- Performing Test mi_has_libpthread - Success
+-- Performing Test mi_has_librt
+-- Performing Test mi_has_librt - Success
+-- Performing Test mi_has_libatomic
+-- Performing Test mi_has_libatomic - Failed
+-- 
+-- Library name     : mimalloc
+-- Version          : 2.3.2
+-- Build type       : release
+-- C Compiler       : /opt/rh/gcc-toolset-14/root/usr/bin/cc
+-- Compiler flags   : -Wall;-Wextra;-Wno-unknown-pragmas;-fvisibility=hidden;-Wstrict-prototypes;-ftls-model=initial-exec
+-- Compiler defines : MI_CMAKE_BUILD_TYPE=release;MI_BUILD_RELEASE
+-- Link libraries   : pthread;rt
+-- Build targets    : static
+-- 
+-- Found Python3: /bin/python3.12 (found version "3.12.14") found components: Interpreter
+-- Wrote protocol×workload matrix to /work/SFC/miyayu/astrolabe/build_step13/C/PROTOCOL_MATRIX.md
+-- Configuring done (1.5s)
+-- Generating done (1.4s)
+-- Build files have been written to: /work/SFC/miyayu/astrolabe/build_step13/C
