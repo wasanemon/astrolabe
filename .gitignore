@@ -7,3 +7,4 @@ results/*/raw/
 results/*/calibrate_tsc
 __pycache__/
 *.pyc
+predictor/__pycache__/
