@@ -1,7 +1,7 @@
 From 54c42319a2692848425a5b9949a36d6dfece769b Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 01:16:47 +0900
-Subject: [PATCH 03/16] Step 4: Add toggleable early hot-row write locking
+Subject: [PATCH 03/17] Step 4: Add toggleable early hot-row write locking
  (SILO_EARLY_LOCK_HOT)
 
 ---

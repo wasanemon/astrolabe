@@ -1,0 +1,69 @@
+#FLAGS_clocks_per_us:	3700
+#FLAGS_epoch_time:	40
+#FLAGS_extime:		2
+#FLAGS_thread_num:	24
+#FLAGS_cpu_cap:	12
+#FLAGS_ycsb_max_ope:	16
+#FLAGS_ycsb_rmw:	0
+#FLAGS_ycsb_rratio:	50
+#FLAGS_ycsb_tuple_num:	100000
+#FLAGS_ycsb_zipf_skew:	0
+#FLAGS_ycsb_workload_mode:	multi_hot
+#FLAGS_ycsb_hot_num:	8
+#FLAGS_ycsb_hot_pos:	head
+#FLAGS_ycsb_hot_ronly_ratio:	0
+#FLAGS_ycsb_multi_hot_cnt:	4
+#FLAGS_ycsb_multi_hot_order:	random
+#FLAGS_ycsb_long_tx_pct:	25
+#FLAGS_ycsb_long_ops:	64
+#FLAGS_ycsb_short_ops:	4
+#FLAGS_ycsb_hot_window:	32
+#FLAGS_ycsb_use_scan:	0
+ERROR: Invalid argument
+ERROR: Invalid argument
+ERROR: Invalid argument
+23307614996032 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+ERROR: Invalid argument
+23307631797824 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307606595136 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307717875264 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307650692672 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307707377216 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307652793920 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307724174912 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+23307629696576 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307726276160 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307728377408 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+23307619198528 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307730478656 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307734681152 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307732579904 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307753576000 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23310219859520 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23310200960576 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23309563414080 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23309561312832 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23309550806592 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+23307617097280 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307705275968 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity
+ERROR: Invalid argument
+23307608696384 /work/SFC/miyayu/astrolabe/ccbench/cc/silo/../../include/cpu.hh   51 setThreadAffinity

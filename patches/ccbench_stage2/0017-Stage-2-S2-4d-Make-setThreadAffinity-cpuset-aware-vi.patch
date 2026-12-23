@@ -1,0 +1,106 @@
+From ab379335cc65427eed2a956349c7a6b94133c53b Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 23:17:02 +0900
+Subject: [PATCH 17/17] Stage 2 S2-4d: Make setThreadAffinity cpuset-aware via
+ initial sched_getaffinity mask
+
+---
+ include/cpu.hh | 60 +++++++++++++++++++++++++++++++++++++++++---------
+ 1 file changed, 50 insertions(+), 10 deletions(-)
+
+diff --git a/include/cpu.hh b/include/cpu.hh
+index 1bdb8f9..4f7f76a 100644
+--- a/include/cpu.hh
++++ b/include/cpu.hh
+@@ -6,7 +6,9 @@
+ #include <sys/types.h>
+ #include <unistd.h>
+ 
++#include <cstddef>
+ #include <cstdint>
++#include <vector>
+ 
+ #include "debug.hh"
+ 
+@@ -31,22 +33,59 @@
+ 
+ #ifdef Linux
+ /**
+- * Pins the calling thread to one CPU: `myid % cap`, where `cap` is `cpu_cap`
+- * if 0 < cpu_cap < (number of configured CPUs), and the number of configured
+- * CPUs otherwise (cpu_cap == 0 means "no cap"). With more worker threads
+- * than `cap`, several workers share one CPU (CPU oversubscription).
++ * Returns the CPU IDs the calling thread may run on, in ascending order. If
++ * sched_getaffinity() fails or reports no CPU, falls back to
++ * [0, number of configured CPUs).
++ */
++inline std::vector<int> queryInitialAllowedCpus() {
++  std::vector<int> cpus;
++  cpu_set_t mask;
++  CPU_ZERO(&mask);
++  if (sched_getaffinity(0, sizeof(cpu_set_t), &mask) == 0) {
++    for (int cpu = 0; cpu < CPU_SETSIZE; ++cpu) {
++      if (CPU_ISSET(cpu, &mask)) cpus.push_back(cpu);
++    }
++  }
++  if (cpus.empty()) {
++    const long ncpus = sysconf(_SC_NPROCESSORS_CONF);
++    for (long cpu = 0; cpu < ncpus; ++cpu) {
++      cpus.push_back(static_cast<int>(cpu));
++    }
++    if (cpus.empty()) cpus.push_back(0);
++  }
++  return cpus;
++}
++
++/**
++ * The CPUs this process was allowed to run on when it started (its cpuset,
++ * e.g. 24-47 for a PBS chunk or under `taskset -c 24-47`). It is a
++ * namespace-scope variable so that it is read on the main thread during
++ * static initialization, before any thread narrows its own affinity; a lazy
++ * read from a worker could see a mask that was already narrowed.
++ */
++inline const std::vector<int> kInitialAllowedCpus = queryInitialAllowedCpus();
++
++/**
++ * Pins the calling thread to one CPU: `kInitialAllowedCpus[myid % cap]`,
++ * where `cap` is `cpu_cap` if 0 < cpu_cap < (number of initially allowed
++ * CPUs), and the number of initially allowed CPUs otherwise (cpu_cap == 0
++ * means "no cap"). When every CPU is allowed, this is CPU `myid % cap`. With
++ * more worker threads than `cap`, several workers share one CPU (CPU
++ * oversubscription).
+  */
+ [[maybe_unused]] static void setThreadAffinity(const int myid,
+                                                const std::uint64_t cpu_cap) {
+   pid_t pid = syscall(SYS_gettid);
+   cpu_set_t cpu_set;
+ 
+-  long ncpus = sysconf(_SC_NPROCESSORS_CONF);
+-  long cap = (cpu_cap > 0 && static_cast<long>(cpu_cap) < ncpus)
+-                 ? static_cast<long>(cpu_cap)
+-                 : ncpus;
++  const std::size_t n_allowed = kInitialAllowedCpus.size();
++  const std::size_t cap = (cpu_cap > 0 && cpu_cap < n_allowed)
++                              ? static_cast<std::size_t>(cpu_cap)
++                              : n_allowed;
++  const int target_cpu =
++      kInitialAllowedCpus[static_cast<std::size_t>(myid) % cap];
+   CPU_ZERO(&cpu_set);
+-  CPU_SET(myid % cap, &cpu_set);
++  CPU_SET(target_cpu, &cpu_set);
+ 
+   if (sched_setaffinity(pid, sizeof(cpu_set_t), &cpu_set) != 0) ERR;
+ 
+@@ -54,7 +93,8 @@
+   return;
+ }
+ 
+-/// Pins the calling thread to CPU `myid % (number of configured CPUs)`.
++/// Pins the calling thread to initially allowed CPU number
++/// `myid % (number of initially allowed CPUs)`.
+ [[maybe_unused]] static void setThreadAffinity(const int myid) {
+   setThreadAffinity(myid, 0);
+ }
+-- 
+2.34.1
+

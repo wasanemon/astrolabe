@@ -1,7 +1,7 @@
 From b21a798abae5bf3acffcdd89864c203043fab324 Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 19:18:07 +0900
-Subject: [PATCH 12/16] Stage 2 S2-3c: Modification C (thread-local jittered
+Subject: [PATCH 12/17] Stage 2 S2-3c: Modification C (thread-local jittered
  exponential backoff)
 
 ---

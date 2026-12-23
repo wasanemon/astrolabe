@@ -64,6 +64,12 @@ if [ "${CUR_BRANCH}" != "astrolabe-main" ] || [ -n "${CUR_DIRTY}" ]; then
   exit 1
 fi
 
+CPUS_ALLOWED_LIST=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status || true)
+if [ "${CPUS_ALLOWED_LIST}" != "0-95" ]; then
+  echo "ERROR: Expected full 96-core node Cpus_allowed_list=0-95, got '${CPUS_ALLOWED_LIST}'!" >&2
+  exit 1
+fi
+
 {
   echo "=== DATE ==="
   date -Is

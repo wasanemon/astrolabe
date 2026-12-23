@@ -1,7 +1,7 @@
 From 87c8b908d582754e9fa6569e69dd369b50700f51 Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 18:53:46 +0900
-Subject: [PATCH 10/16] Stage 2 S2-3a: Generic Modification A
+Subject: [PATCH 10/17] Stage 2 S2-3a: Generic Modification A
  (ReadIntent::ForUpdate + per-tuple contention temperature)
 
 ---

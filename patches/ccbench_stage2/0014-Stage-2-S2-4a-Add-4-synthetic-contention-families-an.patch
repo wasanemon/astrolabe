@@ -1,7 +1,7 @@
 From 11877f28275c3947853b660d699b2ba727f073ac Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 20:07:33 +0900
-Subject: [PATCH 14/16] Stage 2 S2-4a: Add 4 synthetic contention families and
+Subject: [PATCH 14/17] Stage 2 S2-4a: Add 4 synthetic contention families and
  -cpu_cap oversubscription affinity
 
 ---
