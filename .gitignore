@@ -8,3 +8,4 @@ results/*/calibrate_tsc
 __pycache__/
 *.pyc
 predictor/__pycache__/
+checker/check_trace_multitable
