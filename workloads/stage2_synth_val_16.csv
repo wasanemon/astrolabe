@@ -1,0 +1,17 @@
+wl_id,split,family,threads,cpu_cap,tuple_num,max_ope,hot_num,hot_pos,hot_ronly_ratio,multi_hot_cnt,multi_hot_order,zipf_theta,rratio,long_tx_pct,long_ops,short_ops,hot_window,use_scan,seed
+S2_V01,synth_val,single_hot,12,12,100000,6,8,mid,45,1,canonical,0.00,50,0,0,0,0,0,20261224
+S2_V02,synth_val,single_hot,48,48,1000000,24,32,head,15,1,canonical,0.00,50,0,0,0,0,0,20261224
+S2_V03,synth_val,single_hot,96,48,1000000,12,2,tail,80,1,canonical,0.00,50,0,0,0,0,0,20261224
+S2_V04,synth_val,single_hot,96,96,100000,6,8,mid,80,1,canonical,0.00,50,0,0,0,0,0,20261224
+S2_V05,synth_val,multi_hot,48,48,1000000,24,6,head,50,3,canonical,0.00,50,0,0,0,0,0,20261224
+S2_V06,synth_val,multi_hot,12,12,100000,12,12,spread,15,3,random,0.00,50,0,0,0,0,0,20261224
+S2_V07,synth_val,multi_hot,96,96,100000,12,32,tail,15,3,canonical,0.00,50,0,0,0,0,0,20261224
+S2_V08,synth_val,multi_hot,96,48,1000000,24,12,head,50,3,random,0.00,50,0,0,0,0,0,20261224
+S2_V09,synth_val,zipf_skew,96,48,1000000,8,0,head,0,0,canonical,0.96,90,0,0,0,0,0,20261224
+S2_V10,synth_val,zipf_skew,96,96,100000,16,0,head,0,0,canonical,0.88,25,0,0,0,0,0,20261224
+S2_V11,synth_val,zipf_skew,12,12,1000000,24,0,head,0,0,canonical,0.70,65,0,0,0,0,0,20261224
+S2_V12,synth_val,zipf_skew,48,48,100000,24,0,head,0,0,canonical,0.96,65,0,0,0,0,0,20261224
+S2_V13,synth_val,long_read_mixed,12,12,1000000,0,0,head,0,0,canonical,0.00,0,35,48,6,64,0,20261224
+S2_V14,synth_val,long_read_mixed,96,96,100000,0,0,head,0,0,canonical,0.00,0,15,96,6,16,1,20261224
+S2_V15,synth_val,long_read_mixed,96,48,1000000,0,0,head,0,0,canonical,0.00,0,35,96,6,256,1,20261224
+S2_V16,synth_val,long_read_mixed,48,48,100000,0,0,head,0,0,canonical,0.00,0,15,48,6,64,0,20261224

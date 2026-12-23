@@ -1,0 +1,13 @@
+wl_id,split,benchmark,threads,cpu_cap,tpcc_num_wh,bomb_factory_size,bomb_mc_update_size,bomb_l1_th,bomb_s1_th,bomb_s2_th,bomb_s3_th,bomb_s4_th,seed
+S2_R01,holdout_real,tpcc,12,12,1,0,0,0,0,0,0,0,20261224
+S2_R02,holdout_real,tpcc,48,48,1,0,0,0,0,0,0,0,20261224
+S2_R03,holdout_real,tpcc,48,48,4,0,0,0,0,0,0,0,20261224
+S2_R04,holdout_real,tpcc,48,48,16,0,0,0,0,0,0,0,20261224
+S2_R05,holdout_real,tpcc,96,96,4,0,0,0,0,0,0,0,20261224
+S2_R06,holdout_real,tpcc,96,96,16,0,0,0,0,0,0,0,20261224
+S2_R07,holdout_real,tpcc,96,96,64,0,0,0,0,0,0,0,20261224
+S2_R08,holdout_real,tpcc,96,48,4,0,0,0,0,0,0,0,20261224
+S2_R09,holdout_real,bomb,12,12,0,4,4,1,5,4,0,1,20261224
+S2_R10,holdout_real,bomb,48,48,0,2,8,2,24,16,0,3,20261224
+S2_R11,holdout_real,bomb,96,96,0,8,2,4,48,32,0,6,20261224
+S2_R12,holdout_real,bomb,96,48,0,2,8,4,48,32,0,6,20261224

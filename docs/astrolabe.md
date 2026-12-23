@@ -231,3 +231,12 @@ TPC-CとAuctionMarkで各5候補を比べた実験では、50反復の時点で�
 ## 根拠の範囲
 
 「本文未読」と書いた論文は、抄録や抜粋だけで判断している。STOv2、L2S、HakiCC、NeurCC、ACC、Agrawal 1987、Jamshidi 2017、Mühlbauer 2023、HyPerf、Boosterは全文の自動要約で読んだため、数値は論文に引用する前に原典で確かめる。詳細は調査レポート「並行性制御の設計知識転移の先行研究」にある。同様の研究がないことは証明していないので、投稿前に再検索する。
+
+---
+
+## 段階2開始前の事前登録改訂記録（2026年12月23日）
+
+段階1（結果Bと判定、[docs/stage1_report.md](./stage1_report.md)）の完了を受け、段階2の本測定に入る前に次の実験計画を [docs/stage2_protocol.md](./stage2_protocol.md) に事前登録して固定した。
+
+- **ホールドアウト実ベンチマークの選定**: CCBench に未実装の AuctionMark をゼロから実装する過大コストを避け、CCBench Silo 上で稼働する **TPC-C**（標準 OLTP）と **BoMB**（長時間部品表走査バッチ＋短時間更新の HTAP 型混合ベンチマーク）の 2 種を、段階2の学習に一切使わない独立実ベンチマークとして採用する（AuctionMark は段階3以降の拡張候補として温存する）。
+- **汎用5変更（32通り）と2期分離測定**: スキーマ非依存の5変更 A〜E（32通り、24学習／8未知設計）、合成4競合型（`single_hot`, `multi_hot`, `zipf_skew`, `long_read_mixed`）×4実行環境（12・48・96スレッド＋96スレッド/48コア過飽和）、および別実行の `none` 実行時特徴量のみを用いた凍結評価手順を [docs/stage2_protocol.md](./stage2_protocol.md) に定めた。
