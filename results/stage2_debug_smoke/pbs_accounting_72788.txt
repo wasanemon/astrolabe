@@ -1,0 +1,60 @@
+Job Id: 72788.pbs
+    Job_Name = astrolabe_s2_smoke
+    Job_Owner = miyayu@sirius02
+    resources_used.cpupercent = 59
+    resources_used.cput = 00:02:06
+    resources_used.mem = 1196488kb
+    resources_used.ncpus = 24
+    resources_used.ngpus = 1
+    resources_used.vmem = 1690312kb
+    resources_used.walltime = 00:00:45
+    job_state = F
+    queue = debug
+    server = pbs
+    devices = /dev/dri/card9|/dev/dri/renderD136
+    Account_Name = SFC
+    Checkpoint = u
+    ctime = Thu Dec 24 00:13:23 2026
+    Error_Path = sirius02:/home/SFC/miyayu/astrolabe_s2_smoke.e72788
+    exec_host = a02/3*24
+    exec_vnode = (a02[1]:ncpus=24:mem=130023424kb:ngpus=1)
+    group_list = SFC
+    Hold_Types = n
+    Join_Path = oe
+    Keep_Files = n
+    Mail_Points = a
+    mtime = Thu Dec 24 00:14:20 2026
+    Output_Path = sirius02:/work/SFC/miyayu/astrolabe/results/stage2_debug_smok
+	e/pbs_job.log
+    Priority = 0
+    qtime = Thu Dec 24 00:13:23 2026
+    Rerunable = True
+    Resource_List.am_job_cache = {"queue.resources_default[coef]": 0.0,
+	 "job.ngpus": 1.0, "job.walltime": 300, "am_cloud_enabled": false}
+    Resource_List.mem = 124gb
+    Resource_List.ncpus = 24
+    Resource_List.ngpus = 1
+    Resource_List.nodect = 1
+    Resource_List.place = free
+    Resource_List.select = 1:ncpus=24:mem=124gb:ngpus=1
+    Resource_List.walltime = 00:05:00
+    stime = Thu Dec 24 00:13:23 2026
+    obittime = Thu Dec 24 00:14:20 2026
+    session_id = 1419423
+    jobdir = /home/SFC/miyayu
+    substate = 92
+    euser = miyayu
+    egroup = SFC
+    comment = Job run at Thu Dec 24 at 00:13 on (a02[1]:ncpus=24:mem=130023424k
+	b:ngpus=1) and finished
+    etime = Thu Dec 24 00:13:23 2026
+    run_count = 1
+    eligible_time = 00:00:04
+    Stageout_status = 1
+    Exit_status = 0
+    Submit_arguments = /work/SFC/miyayu/astrolabe/scripts/sirius_stage2_debug_s
+	moke.pbs
+    history_timestamp = 1798038860
+    project = SFC
+    Submit_Host = sirius02
+

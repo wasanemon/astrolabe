@@ -1,0 +1,5 @@
+CALIBRATED_CLOCKS_PER_US=3700
+[VERIFIED none] commits=230849 tps=115424 epoch=40 early_val_checks=0
+[VERIFIED AB] commits=116842 tps=58421 epoch=40 early_val_checks=0
+[VERIFIED ABCDE] commits=321420 tps=160710 epoch=39 early_val_checks=1041262
+=== STAGE 2 SIRIUS DEBUG SMOKE OK ===
