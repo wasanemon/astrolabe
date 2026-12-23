@@ -1,0 +1,91 @@
+#FLAGS_clocks_per_us:	3700
+#FLAGS_epoch_time:	40
+#FLAGS_extime:		5
+#FLAGS_thread_num:	96
+#FLAGS_cpu_cap:	96
+#FLAGS_ycsb_max_ope:	32
+#FLAGS_ycsb_rmw:	0
+#FLAGS_ycsb_rratio:	50
+#FLAGS_ycsb_tuple_num:	100000
+#FLAGS_ycsb_zipf_skew:	0.99
+#FLAGS_ycsb_workload_mode:	zipf_skew
+#FLAGS_ycsb_hot_num:	8
+#FLAGS_ycsb_hot_pos:	head
+#FLAGS_ycsb_hot_ronly_ratio:	50
+#FLAGS_ycsb_multi_hot_cnt:	2
+#FLAGS_ycsb_multi_hot_order:	canonical
+#FLAGS_ycsb_long_tx_pct:	25
+#FLAGS_ycsb_long_ops:	64
+#FLAGS_ycsb_short_ops:	4
+#FLAGS_ycsb_hot_window:	32
+#FLAGS_ycsb_use_scan:	0
+#ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 1: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 0: SILO_LOCAL_BACKOFF 0: SILO_READER_NO_WAIT 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 0
+actual_extime:	5
+success_forwarding_:	0
+abort_counts_:	15902274
+batch_abort_counts_:	0
+commit_counts_:	131733
+batch_commit_counts_:	0
+maxrss:	79284 kB
+abort_rate:	0.9918
+batch_abort_rate:	-nan
+latency[ns]:	3643816.8982
+throughput[tps]:	26346
+Details per transaction type:
+  Transaction type: HotWrite
+    commits: 131733
+    aborts: 15902274
+    abort rate: 0.9918
+    latency[us]: 0.00
+  Transaction type: HotRead
+    commits: 0
+    aborts: 0
+    abort rate: -nan
+    latency[us]: 0.00
+  Summary: 131733,15902274,0,0,
+  All transaction total latencies: 0,0,
+silo_wait_timeout_aborts:	1
+silo_early_val_checks:	0
+silo_early_val_aborts:	0
+silo_final_global_epoch:	125
+BASELINE_RAW	commits	131733
+BASELINE_RAW	concurrency_aborts	15902185
+BASELINE_RAW	user_aborts	0
+BASELINE_RAW	commit_read_set_sum	4215456
+BASELINE_RAW	commit_write_set_sum	2106370
+BASELINE_RAW	total_reads	513086956
+BASELINE_RAW	for_update_reads	259031640
+BASELINE_RAW	scan_tuple_reads	0
+BASELINE_RAW	reader_lock_encounters	39888371
+BASELINE_RAW	abort_lock_fail	15017822
+BASELINE_RAW	abort_tid_changed	298583
+BASELINE_RAW	abort_val_locked	585780
+BASELINE_RAW	abort_ops_work_sum	765794305
+BASELINE_RAW	val_fail_attempts	884362
+BASELINE_RAW	val_fail_tuples	884362
+BASELINE_RAW	val_fail_readonly_tuples	783131
+BASELINE_RAW	total_tuple_conflicts	15902186
+BASELINE_RAW	first_attempt_count	131827
+BASELINE_RAW	first_attempt_cycles	20007064908
+BASELINE_RAW	retry_attempt_count	15902091
+BASELINE_RAW	retry_attempt_cycles	1717728118582
+BASELINE_FEAT	log2_threads	6.5849625
+BASELINE_FEAT	log2_numa_nodes	2
+BASELINE_FEAT	oversub_log2	0
+BASELINE_FEAT	abort_rate	0.9917841
+BASELINE_FEAT	log_tps_per_thread	5.6147463
+BASELINE_FEAT	avg_read_set	3.4965076
+BASELINE_FEAT	avg_write_set	2.8326068
+BASELINE_FEAT	write_to_read_ratio	0.33319013
+BASELINE_FEAT	for_update_share	0.5048494
+BASELINE_FEAT	scan_op_share	0
+BASELINE_FEAT	abort_share_lock_fail	0.94438733
+BASELINE_FEAT	abort_share_tid_changed	0.018776225
+BASELINE_FEAT	abort_share_val_locked	0.036836447
+BASELINE_FEAT	reader_lock_wait_rate	0.077741932
+BASELINE_FEAT	avg_abort_ops_work	3.89501
+BASELINE_FEAT	first_conflict_rel_pos	0.22142417
+BASELINE_FEAT	conflict_readonly_share	0.88553217
+BASELINE_FEAT	conflict_top1_share	0.81943244
+BASELINE_FEAT	conflict_top8_share	0.97857188
+BASELINE_FEAT	retry_speedup_ratio	0.34004305

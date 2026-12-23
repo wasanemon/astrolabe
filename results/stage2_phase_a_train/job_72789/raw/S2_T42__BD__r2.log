@@ -1,0 +1,50 @@
+#FLAGS_clocks_per_us:	3700
+#FLAGS_epoch_time:	40
+#FLAGS_extime:		5
+#FLAGS_thread_num:	96
+#FLAGS_cpu_cap:	96
+#FLAGS_ycsb_max_ope:	10
+#FLAGS_ycsb_rmw:	0
+#FLAGS_ycsb_rratio:	50
+#FLAGS_ycsb_tuple_num:	100000
+#FLAGS_ycsb_zipf_skew:	0
+#FLAGS_ycsb_workload_mode:	long_read_mixed
+#FLAGS_ycsb_hot_num:	8
+#FLAGS_ycsb_hot_pos:	head
+#FLAGS_ycsb_hot_ronly_ratio:	50
+#FLAGS_ycsb_multi_hot_cnt:	2
+#FLAGS_ycsb_multi_hot_order:	canonical
+#FLAGS_ycsb_long_tx_pct:	10
+#FLAGS_ycsb_long_ops:	32
+#FLAGS_ycsb_short_ops:	8
+#FLAGS_ycsb_hot_window:	8
+#FLAGS_ycsb_use_scan:	0
+#ShowOptParameters(): ADD_ANALYSIS 0: BACK_OFF 0: KEY_SIZE 8: MASSTREE_USE 1: NO_WAIT_LOCKING_IN_VALIDATION 0: PARTITION_TABLE 0: PROCEDURE_SORT 0: SILO_EARLY_LOCK_HOT 0: SILO_EARLY_VALIDATION 1: SILO_LOCAL_BACKOFF 0: SILO_READER_NO_WAIT 0: SLEEP_READ_PHASE 0: VAL_SIZE 8: WAL 0: CCBENCH_TRACE 0
+actual_extime:	5
+success_forwarding_:	0
+abort_counts_:	8944726
+batch_abort_counts_:	0
+commit_counts_:	500696
+batch_commit_counts_:	0
+maxrss:	79288 kB
+abort_rate:	0.9470
+batch_abort_rate:	-nan
+latency[ns]:	958667.4522
+throughput[tps]:	100139
+Details per transaction type:
+  Transaction type: HotWrite
+    commits: 450646
+    aborts: 608805
+    abort rate: 0.5746
+    latency[us]: 0.00
+  Transaction type: HotRead
+    commits: 50050
+    aborts: 8335921
+    abort rate: 0.9940
+    latency[us]: 0.00
+  Summary: 450646,608805,50050,8335921,
+  All transaction total latencies: 0,0,
+silo_wait_timeout_aborts:	23193
+silo_early_val_checks:	26115936
+silo_early_val_aborts:	2256024
+silo_final_global_epoch:	120

@@ -1,0 +1,64 @@
+=== STAGE 2 PHASE A TRAINING MEASUREMENTS (48 workloads x [3 feat none + 24 combos x 3 reps], 5s) ===
+2026-12-24T00:14:27+09:00
+PBS_JOBID=72789.pbs OUT_DIR=/work/SFC/miyayu/astrolabe/results/stage2_phase_a_train/job_72789
+HOSTNAME=a12
+      4 a12
+ASTROLABE_COMMIT=96a5309ad44d8216293210c80fecd6bbeaa32f51
+CCBENCH_BRANCH=astrolabe-main
+CCBENCH_COMMIT=76432b8f98d930ee09f768a3205e7715bbb6ae5d
+EXPECTED_CCBENCH_SHA=76432b8f98d930ee09f768a3205e7715bbb6ae5d
+CCBENCH_DIRTY=
+WORKLOAD_CSV_SHA256=4b1df810d34e513075854d6c8972f53a4208fce3e0508b764031089d2e03f4b9
+CPUS_ALLOWED_LIST=0-95 MEMS_ALLOWED_LIST=0-3
+All 3 numactl memory policies (--membind=0, --interleave=0,1, --interleave=0,1,2,3) verified.
+CALIBRATED_CLOCKS_PER_US=3700
+All 24 Stage 2 Phase A binaries built and symbol-audited.
+[2026-12-24T00:24:16+0900] [01/48] S2_T01 (single_hot, th=96/cap=96) done in 383.5s (avg=383.5s/wl, elapsed=6.4m, proj_total=306.9m, runs=75, zero_commit_cells=0)
+[2026-12-24T00:31:08+0900] [02/48] S2_T02 (single_hot, th=12/cap=12) done in 412.3s (avg=397.9s/wl, elapsed=13.3m, proj_total=318.4m, runs=150, zero_commit_cells=0)
+[2026-12-24T00:38:03+0900] [03/48] S2_T03 (single_hot, th=48/cap=48) done in 414.5s (avg=403.4s/wl, elapsed=20.2m, proj_total=322.8m, runs=225, zero_commit_cells=0)
+[2026-12-24T00:44:24+0900] [04/48] S2_T04 (single_hot, th=96/cap=48) done in 381.7s (avg=398.0s/wl, elapsed=26.6m, proj_total=318.4m, runs=300, zero_commit_cells=0)
+[2026-12-24T00:51:21+0900] [05/48] S2_T05 (single_hot, th=96/cap=48) done in 416.3s (avg=401.6s/wl, elapsed=33.5m, proj_total=321.4m, runs=375, zero_commit_cells=0)
+[2026-12-24T00:57:44+0900] [06/48] S2_T06 (single_hot, th=96/cap=96) done in 383.5s (avg=398.6s/wl, elapsed=39.9m, proj_total=318.9m, runs=450, zero_commit_cells=0)
+[2026-12-24T01:04:39+0900] [07/48] S2_T07 (single_hot, th=48/cap=48) done in 414.2s (avg=400.9s/wl, elapsed=46.8m, proj_total=320.7m, runs=525, zero_commit_cells=0)
+[2026-12-24T01:10:59+0900] [08/48] S2_T08 (single_hot, th=12/cap=12) done in 380.1s (avg=398.3s/wl, elapsed=53.1m, proj_total=318.7m, runs=600, zero_commit_cells=0)
+[2026-12-24T01:17:20+0900] [09/48] S2_T09 (single_hot, th=96/cap=48) done in 381.7s (avg=396.4s/wl, elapsed=59.5m, proj_total=317.2m, runs=675, zero_commit_cells=0)
+[2026-12-24T01:24:15+0900] [10/48] S2_T10 (single_hot, th=48/cap=48) done in 414.5s (avg=398.2s/wl, elapsed=66.4m, proj_total=318.6m, runs=750, zero_commit_cells=0)
+[2026-12-24T01:30:38+0900] [11/48] S2_T11 (single_hot, th=96/cap=96) done in 383.5s (avg=396.9s/wl, elapsed=72.8m, proj_total=317.6m, runs=825, zero_commit_cells=0)
+[2026-12-24T01:37:31+0900] [12/48] S2_T12 (single_hot, th=12/cap=12) done in 412.4s (avg=398.2s/wl, elapsed=79.7m, proj_total=318.6m, runs=900, zero_commit_cells=0)
+[2026-12-24T01:44:23+0900] [13/48] S2_T13 (multi_hot, th=12/cap=12) done in 412.5s (avg=399.3s/wl, elapsed=86.6m, proj_total=319.5m, runs=975, zero_commit_cells=0)
+[2026-12-24T01:50:45+0900] [14/48] S2_T14 (multi_hot, th=96/cap=48) done in 381.7s (avg=398.0s/wl, elapsed=92.9m, proj_total=318.5m, runs=1050, zero_commit_cells=0)
+[2026-12-24T01:57:06+0900] [15/48] S2_T15 (multi_hot, th=48/cap=48) done in 380.5s (avg=396.9s/wl, elapsed=99.3m, proj_total=317.5m, runs=1125, zero_commit_cells=0)
+[2026-12-24T02:04:01+0900] [16/48] S2_T16 (multi_hot, th=96/cap=96) done in 415.6s (avg=398.0s/wl, elapsed=106.2m, proj_total=318.5m, runs=1200, zero_commit_cells=0)
+[2026-12-24T02:10:25+0900] [17/48] S2_T17 (multi_hot, th=96/cap=96) done in 383.5s (avg=397.2s/wl, elapsed=112.6m, proj_total=317.8m, runs=1275, zero_commit_cells=0)
+[2026-12-24T02:17:20+0900] [18/48] S2_T18 (multi_hot, th=96/cap=48) done in 415.3s (avg=398.2s/wl, elapsed=119.5m, proj_total=318.6m, runs=1350, zero_commit_cells=0)
+[2026-12-24T02:23:41+0900] [19/48] S2_T19 (multi_hot, th=12/cap=12) done in 381.1s (avg=397.3s/wl, elapsed=125.8m, proj_total=317.9m, runs=1425, zero_commit_cells=0)
+[2026-12-24T02:30:37+0900] [20/48] S2_T20 (multi_hot, th=48/cap=48) done in 415.6s (avg=398.2s/wl, elapsed=132.8m, proj_total=318.6m, runs=1500, zero_commit_cells=0)
+[2026-12-24T02:37:29+0900] [21/48] S2_T21 (multi_hot, th=12/cap=12) done in 412.6s (avg=398.9s/wl, elapsed=139.7m, proj_total=319.2m, runs=1575, zero_commit_cells=0)
+[2026-12-24T02:43:50+0900] [22/48] S2_T22 (multi_hot, th=48/cap=48) done in 380.7s (avg=398.1s/wl, elapsed=146.0m, proj_total=318.5m, runs=1650, zero_commit_cells=0)
+[2026-12-24T02:50:45+0900] [23/48] S2_T23 (multi_hot, th=96/cap=96) done in 415.3s (avg=398.8s/wl, elapsed=152.9m, proj_total=319.1m, runs=1725, zero_commit_cells=0)
+[2026-12-24T02:57:07+0900] [24/48] S2_T24 (multi_hot, th=96/cap=48) done in 381.7s (avg=398.1s/wl, elapsed=159.3m, proj_total=318.5m, runs=1800, zero_commit_cells=0)
+[2026-12-24T03:03:30+0900] [25/48] S2_T25 (zipf_skew, th=96/cap=96) done in 383.4s (avg=397.5s/wl, elapsed=165.7m, proj_total=318.0m, runs=1875, zero_commit_cells=0)
+[2026-12-24T03:10:25+0900] [26/48] S2_T26 (zipf_skew, th=12/cap=12) done in 414.2s (avg=398.2s/wl, elapsed=172.6m, proj_total=318.6m, runs=1950, zero_commit_cells=0)
+[2026-12-24T03:16:46+0900] [27/48] S2_T27 (zipf_skew, th=96/cap=48) done in 381.8s (avg=397.5s/wl, elapsed=178.9m, proj_total=318.1m, runs=2025, zero_commit_cells=0)
+[2026-12-24T03:23:42+0900] [28/48] S2_T28 (zipf_skew, th=48/cap=48) done in 415.5s (avg=398.2s/wl, elapsed=185.9m, proj_total=318.6m, runs=2100, zero_commit_cells=0)
+[2026-12-24T03:30:02+0900] [29/48] S2_T29 (zipf_skew, th=12/cap=12) done in 380.2s (avg=397.6s/wl, elapsed=192.2m, proj_total=318.1m, runs=2175, zero_commit_cells=0)
+[2026-12-24T03:36:58+0900] [30/48] S2_T30 (zipf_skew, th=48/cap=48) done in 416.4s (avg=398.2s/wl, elapsed=199.1m, proj_total=318.6m, runs=2250, zero_commit_cells=0)
+[2026-12-24T03:43:22+0900] [31/48] S2_T31 (zipf_skew, th=96/cap=96) done in 383.3s (avg=397.7s/wl, elapsed=205.5m, proj_total=318.2m, runs=2325, zero_commit_cells=0)
+[2026-12-24T03:50:19+0900] [32/48] S2_T32 (zipf_skew, th=96/cap=48) done in 416.9s (avg=398.3s/wl, elapsed=212.5m, proj_total=318.7m, runs=2400, zero_commit_cells=0)
+[2026-12-24T03:57:16+0900] [33/48] S2_T33 (zipf_skew, th=96/cap=96) done in 416.9s (avg=398.9s/wl, elapsed=219.4m, proj_total=319.1m, runs=2475, zero_commit_cells=0)
+[2026-12-24T04:03:36+0900] [34/48] S2_T34 (zipf_skew, th=48/cap=48) done in 380.9s (avg=398.4s/wl, elapsed=225.8m, proj_total=318.7m, runs=2550, zero_commit_cells=0)
+[2026-12-24T04:10:31+0900] [35/48] S2_T35 (zipf_skew, th=12/cap=12) done in 414.5s (avg=398.8s/wl, elapsed=232.7m, proj_total=319.1m, runs=2625, zero_commit_cells=0)
+[2026-12-24T04:16:53+0900] [36/48] S2_T36 (zipf_skew, th=96/cap=48) done in 381.8s (avg=398.3s/wl, elapsed=239.0m, proj_total=318.7m, runs=2700, zero_commit_cells=0)
+[2026-12-24T04:23:47+0900] [37/48] S2_T37 (long_read_mixed, th=12/cap=12) done in 413.9s (avg=398.8s/wl, elapsed=245.9m, proj_total=319.0m, runs=2775, zero_commit_cells=0)
+[2026-12-24T04:30:09+0900] [38/48] S2_T38 (long_read_mixed, th=96/cap=48) done in 382.8s (avg=398.3s/wl, elapsed=252.3m, proj_total=318.7m, runs=2850, zero_commit_cells=0)
+[2026-12-24T04:36:33+0900] [39/48] S2_T39 (long_read_mixed, th=96/cap=96) done in 383.7s (avg=398.0s/wl, elapsed=258.7m, proj_total=318.4m, runs=2925, zero_commit_cells=0)
+[2026-12-24T04:43:26+0900] [40/48] S2_T40 (long_read_mixed, th=48/cap=48) done in 413.4s (avg=398.3s/wl, elapsed=265.6m, proj_total=318.7m, runs=3000, zero_commit_cells=0)
+[2026-12-24T04:50:19+0900] [41/48] S2_T41 (long_read_mixed, th=48/cap=48) done in 412.6s (avg=398.7s/wl, elapsed=272.5m, proj_total=319.0m, runs=3075, zero_commit_cells=0)
+[2026-12-24T04:56:42+0900] [42/48] S2_T42 (long_read_mixed, th=96/cap=96) done in 383.4s (avg=398.3s/wl, elapsed=278.9m, proj_total=318.7m, runs=3150, zero_commit_cells=0)
+[2026-12-24T05:03:04+0900] [43/48] S2_T43 (long_read_mixed, th=96/cap=48) done in 381.7s (avg=397.9s/wl, elapsed=285.2m, proj_total=318.4m, runs=3225, zero_commit_cells=0)
+[2026-12-24T05:09:56+0900] [44/48] S2_T44 (long_read_mixed, th=12/cap=12) done in 411.5s (avg=398.3s/wl, elapsed=292.1m, proj_total=318.6m, runs=3300, zero_commit_cells=0)
+[2026-12-24T05:16:52+0900] [45/48] S2_T45 (long_read_mixed, th=96/cap=48) done in 416.5s (avg=398.7s/wl, elapsed=299.0m, proj_total=319.0m, runs=3375, zero_commit_cells=0)
+[2026-12-24T05:23:16+0900] [46/48] S2_T46 (long_read_mixed, th=96/cap=96) done in 383.6s (avg=398.3s/wl, elapsed=305.4m, proj_total=318.7m, runs=3450, zero_commit_cells=0)
+[2026-12-24T05:29:37+0900] [47/48] S2_T47 (long_read_mixed, th=48/cap=48) done in 380.7s (avg=398.0s/wl, elapsed=311.8m, proj_total=318.4m, runs=3525, zero_commit_cells=0)
+[2026-12-24T05:36:27+0900] [48/48] S2_T48 (long_read_mixed, th=12/cap=12) done in 410.8s (avg=398.2s/wl, elapsed=318.6m, proj_total=318.6m, runs=3600, zero_commit_cells=0)
+[2026-12-24T05:36:27+0900] === STAGE 2 PHASE A COMPLETE: 3600 total runs (zero_commit_cells=0) ===
