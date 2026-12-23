@@ -1,0 +1,413 @@
+#!/bin/bash
+#PBS -N astrolabe_s2_phaseA
+#PBS -q gen
+#PBS -l select=4:ncpus=24:mem=124gb:ngpus=1
+#PBS -l place=group=host
+#PBS -l walltime=07:30:00
+#PBS -A SFC
+#PBS -W group_list=SFC
+#PBS -j oe
+#PBS -o /work/SFC/miyayu/astrolabe/results/stage2_phase_a_train/pbs_job.log
+
+set -euo pipefail
+
+BASE_DIR="/work/SFC/miyayu/astrolabe"
+CCBENCH_DIR="${BASE_DIR}/ccbench"
+WORKLOAD_CSV="${BASE_DIR}/workloads/stage2_synth_train_48.csv"
+DEPS_SRC="${BASE_DIR}/.deps_src"
+DEPS_PREFIX="${BASE_DIR}/deps_prefix"
+MASSTREE_SIRIUS="${DEPS_SRC}/masstree_sirius"
+BUILD_ROOT="${BASE_DIR}/build_stage2_phase_a"
+OUT_DIR="${BASE_DIR}/results/stage2_phase_a_train"
+
+mkdir -p "${OUT_DIR}/raw" "${BUILD_ROOT}"
+
+if [ -f /etc/profile.d/modules.sh ]; then
+  source /etc/profile.d/modules.sh
+fi
+module load gcc/14.2.1
+
+echo "=== STAGE 2 PHASE A TRAINING MEASUREMENTS (48 workloads x [3 feat none + 24 combos x 3 reps], 5s) ===" | tee "${OUT_DIR}/progress.log"
+date -Is | tee -a "${OUT_DIR}/progress.log"
+echo "PBS_JOBID=${PBS_JOBID:-unknown}" | tee -a "${OUT_DIR}/progress.log"
+echo "HOSTNAME=$(hostname)" | tee -a "${OUT_DIR}/progress.log"
+
+if [ -n "${PBS_NODEFILE:-}" ] && [ -f "${PBS_NODEFILE}" ]; then
+  sort "${PBS_NODEFILE}" | uniq -c | tee -a "${OUT_DIR}/progress.log"
+  UNIQUE_HOSTS=$(sort -u "${PBS_NODEFILE}" | wc -l)
+  if [ "${UNIQUE_HOSTS}" -ne 1 ]; then
+    echo "ERROR: Expected 1 unique physical host, got ${UNIQUE_HOSTS}" >&2
+    exit 1
+  fi
+fi
+
+if [ ! -f "${WORKLOAD_CSV}" ]; then
+  echo "ERROR: Missing committed workload list ${WORKLOAD_CSV}" >&2
+  exit 1
+fi
+cp -f "${WORKLOAD_CSV}" "${OUT_DIR}/stage2_synth_train_48_snapshot.csv"
+
+CUR_BRANCH=$(git -C "${CCBENCH_DIR}" branch --show-current)
+CUR_SHA=$(git -C "${CCBENCH_DIR}" rev-parse HEAD)
+CUR_DIRTY=$(git -C "${CCBENCH_DIR}" status --porcelain)
+ASTRO_SHA=$(git -C "${BASE_DIR}" rev-parse HEAD 2>/dev/null || cat "${BASE_DIR}/ASTROLABE_COMMIT.txt" 2>/dev/null || echo "unknown")
+{
+  echo "ASTROLABE_COMMIT=${ASTRO_SHA}"
+  echo "CCBENCH_BRANCH=${CUR_BRANCH}"
+  echo "CCBENCH_COMMIT=${CUR_SHA}"
+  echo "CCBENCH_DIRTY=${CUR_DIRTY}"
+  echo "WORKLOAD_CSV_SHA256=$(sha256sum "${WORKLOAD_CSV}" | awk '{print $1}')"
+} | tee "${OUT_DIR}/git_info.txt"
+
+if [ "${CUR_BRANCH}" != "astrolabe-main" ] || [ -n "${CUR_DIRTY}" ]; then
+  echo "ERROR: Unexpected ccbench git state on Sirius!" >&2
+  exit 1
+fi
+
+{
+  echo "=== DATE ==="
+  date -Is
+  echo "=== PBS_JOBID ==="
+  echo "${PBS_JOBID:-unknown}"
+  echo "=== HOSTNAME ==="
+  hostname
+  uname -a
+  echo "=== COMPILER ==="
+  which g++
+  g++ --version
+  cmake --version
+  echo "=== CPUS ALLOWED ==="
+  grep -E 'Cpus_allowed' /proc/self/status || true
+  echo "=== LSCPU ==="
+  lscpu
+  echo "=== NUMACTL ==="
+  numactl --hardware || true
+} > "${OUT_DIR}/machine_info.txt" 2>&1
+
+cat > "${OUT_DIR}/calibrate_tsc.cc" << 'EOF'
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <iostream>
+#include <thread>
+#include <x86intrin.h>
+
+int main() {
+  unsigned int aux = 0;
+  auto t0 = std::chrono::steady_clock::now();
+  uint64_t c0 = __rdtscp(&aux);
+  std::this_thread::sleep_for(std::chrono::milliseconds(500));
+  auto t1 = std::chrono::steady_clock::now();
+  uint64_t c1 = __rdtscp(&aux);
+  double us = std::chrono::duration<double, std::micro>(t1 - t0).count();
+  uint64_t mhz = static_cast<uint64_t>(std::llround((c1 - c0) / us));
+  std::cout << mhz << std::endl;
+  return 0;
+}
+EOF
+g++ -O2 "${OUT_DIR}/calibrate_tsc.cc" -o "${OUT_DIR}/calibrate_tsc"
+CLOCKS_PER_US=$("${OUT_DIR}/calibrate_tsc")
+echo "CALIBRATED_CLOCKS_PER_US=${CLOCKS_PER_US}" | tee -a "${OUT_DIR}/machine_info.txt" "${OUT_DIR}/progress.log"
+
+if [ "${CLOCKS_PER_US}" -lt 3000 ] || [ "${CLOCKS_PER_US}" -gt 4500 ]; then
+  echo "ERROR: Implausible calibrated CLOCKS_PER_US=${CLOCKS_PER_US} on Sirius!" >&2
+  exit 1
+fi
+
+export LD_LIBRARY_PATH="${DEPS_PREFIX}/lib64:${DEPS_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
+
+# Build ONLY the 24 pre-registered Stage 2 training combinations (ycsb_silo.exe only).
+# Held-out 8 combinations (AD, BE, ACD, ADE, BDE, ABCD, ABCE, ABDE) and holdout real
+# benchmarks (tpcc_silo.exe, bomb_silo.exe) are physically excluded from Phase A!
+# Format: name:A:B:C:D:E  (NO_WAIT_LOCKING_IN_VALIDATION = 1 - B; BACK_OFF = 0 always)
+COMBOS_24=(
+  "none:0:0:0:0:0"
+  "A:1:0:0:0:0"
+  "B:0:1:0:0:0"
+  "C:0:0:1:0:0"
+  "D:0:0:0:1:0"
+  "E:0:0:0:0:1"
+  "AB:1:1:0:0:0"
+  "AC:1:0:1:0:0"
+  "AE:1:0:0:0:1"
+  "BC:0:1:1:0:0"
+  "BD:0:1:0:1:0"
+  "CD:0:0:1:1:0"
+  "CE:0:0:1:0:1"
+  "DE:0:0:0:1:1"
+  "ABC:1:1:1:0:0"
+  "ABD:1:1:0:1:0"
+  "ABE:1:1:0:0:1"
+  "ACE:1:0:1:0:1"
+  "BCD:0:1:1:1:0"
+  "BCE:0:1:1:0:1"
+  "CDE:0:0:1:1:1"
+  "ACDE:1:0:1:1:1"
+  "BCDE:0:1:1:1:1"
+  "ABCDE:1:1:1:1:1"
+)
+
+for cfg in "${COMBOS_24[@]}"; do
+  IFS=: read -r name a_flag b_wait c_bo d_ev e_rnw <<< "${cfg}"
+  nowait=$(( 1 - b_wait ))
+  bdir="${BUILD_ROOT}/${name}"
+  rm -rf "${bdir}"
+  cmake -S "${CCBENCH_DIR}" -B "${bdir}" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DENABLE_SANITIZER=OFF \
+    -DCCBENCH_CCACHE=OFF \
+    -DCMAKE_PREFIX_PATH="${DEPS_PREFIX}" \
+    -DFETCHCONTENT_SOURCE_DIR_MASSTREE="${MASSTREE_SIRIUS}" \
+    -DFETCHCONTENT_SOURCE_DIR_MIMALLOC="${DEPS_SRC}/mimalloc" \
+    -DFETCHCONTENT_SOURCE_DIR_GOOGLETEST="${DEPS_SRC}/googletest" \
+    -DCCBENCH_VAL_SIZE=8 \
+    -DCCBENCH_TRACE=0 \
+    -DCCBENCH_BACK_OFF=0 \
+    -DCCBENCH_SILO_EARLY_LOCK_HOT="${a_flag}" \
+    -DCCBENCH_NO_WAIT_LOCKING_IN_VALIDATION="${nowait}" \
+    -DCCBENCH_SILO_LOCAL_BACKOFF="${c_bo}" \
+    -DCCBENCH_SILO_EARLY_VALIDATION="${d_ev}" \
+    -DCCBENCH_SILO_READER_NO_WAIT="${e_rnw}" \
+    > "${OUT_DIR}/cmake_${name}_cfg.log" 2>&1
+
+  cmake --build "${bdir}" --target ycsb_silo.exe -j 16 \
+    > "${OUT_DIR}/cmake_${name}_build.log" 2>&1
+
+  bin="${bdir}/cc/silo/ycsb_silo.exe"
+  bad_tr=$(nm -C "${bin}" | grep -E 'SiloTrace|traceCommittedWrite|YcsbTrace|Backoff::backoff\(' || true)
+  if [ -n "${bad_tr}" ]; then
+    echo "ERROR: Forbidden trace/shared-backoff symbol found in ${name}: ${bad_tr}" >&2
+    exit 1
+  fi
+done
+
+echo "All 24 Stage 2 Phase A binaries built and symbol-audited." | tee -a "${OUT_DIR}/progress.log"
+
+export BASE_DIR BUILD_ROOT OUT_DIR WORKLOAD_CSV CLOCKS_PER_US CCBENCH_SHA="${CUR_SHA}" ASTRO_SHA
+/usr/bin/python3.12 - << 'PYEOF'
+import csv
+import math
+import os
+import random
+import re
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+base_dir = Path(os.environ["BASE_DIR"])
+sys.path.insert(0, str(base_dir / "scripts"))
+import stage2_workload_cli as s2cli
+
+job_t0 = time.monotonic()
+build_root = Path(os.environ["BUILD_ROOT"])
+out_dir = Path(os.environ["OUT_DIR"])
+raw_dir = out_dir / "raw"
+prog_log = out_dir / "progress.log"
+wl_csv = Path(os.environ["WORKLOAD_CSV"])
+clocks_per_us = int(os.environ["CLOCKS_PER_US"])
+ccbench_sha = os.environ["CCBENCH_SHA"]
+astro_sha = os.environ["ASTRO_SHA"]
+
+EXTIME_SEC = 5
+REPS = 3
+RNG_SEED_BASE = 20261224
+
+def log_progress(msg: str) -> None:
+    stamp = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+    line = f"[{stamp}] {msg}"
+    print(line, flush=True)
+    with prog_log.open("a") as lf:
+        lf.write(line + "\n")
+
+combo_names = list(s2cli.TRAIN_24_NAMES)
+assert len(combo_names) == 24
+
+bins = {
+    v: str(build_root / v / "cc" / "silo" / "ycsb_silo.exe")
+    for v in combo_names
+}
+
+workloads = list(csv.DictReader(wl_csv.open()))
+assert len(workloads) == 48, f"Expected 48 training workloads, got {len(workloads)}"
+
+# 2-second warm-up run on node 0,1 before measurement loop
+subprocess.run(
+    [
+        "numactl", "--interleave=0,1", bins["none"],
+        f"-clocks_per_us={clocks_per_us}",
+        "-extime=2", "-thread_num=48", "-cpu_cap=48",
+        "-record_baseline_features=false",
+        "-ycsb_workload_mode=single_hot", "-ycsb_tuple_num=1000000",
+        "-ycsb_max_ope=16", "-ycsb_hot_num=8",
+        "-ycsb_hot_pos=head", "-ycsb_hot_ronly_ratio=50",
+    ],
+    stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL,
+    check=True,
+)
+
+FEAT_20_NAMES = [
+    "log2_threads", "log2_numa_nodes", "oversub_log2",
+    "abort_rate", "log_tps_per_thread",
+    "avg_read_set", "avg_write_set", "write_to_read_ratio",
+    "for_update_share", "scan_op_share",
+    "abort_share_lock_fail", "abort_share_tid_changed", "abort_share_val_locked",
+    "reader_lock_wait_rate", "avg_abort_ops_work",
+    "first_conflict_rel_pos", "conflict_readonly_share",
+    "conflict_top1_share", "conflict_top8_share",
+    "retry_speedup_ratio",
+]
+
+def parse_common(text: str, var: str, expect_features: bool) -> dict:
+    def grab(pattern: str, required: bool = True, default: str = "") -> str:
+        m = re.search(pattern, text, re.MULTILINE)
+        if not m:
+            if required:
+                raise RuntimeError(f"Missing pattern '{pattern}' in {var} output:\n{text}")
+            return default
+        return m.group(1)
+
+    opt_line = grab(r"^(#ShowOptParameters\(\):.+)$")
+    s2cli.verify_opt_parameters(opt_line, var, expect_trace=0)
+
+    commits = int(grab(r"^commit_counts_:\s*(\d+)"))
+    if commits <= 0:
+        raise RuntimeError(f"Zero commits in {var} output:\n{text}")
+    aborts = int(grab(r"^abort_counts_:\s*(\d+)"))
+    tps = int(grab(r"^throughput\[tps\]:\s*(\d+)"))
+    abort_rate = float(grab(r"^abort_rate:\s*(\S+)"))
+    actual_extime = grab(r"^actual_extime:\s*(\S+)", required=False, default="5")
+    wait_to = int(grab(r"^silo_wait_timeout_aborts:\s*(\d+)"))
+    ev_chk = int(grab(r"^silo_early_val_checks:\s*(\d+)"))
+    ev_abt = int(grab(r"^silo_early_val_aborts:\s*(\d+)"))
+    fin_ep = int(grab(r"^silo_final_global_epoch:\s*(\d+)"))
+    if fin_ep < 1:
+        raise RuntimeError(f"Global epoch failed to advance ({fin_ep}) in {var}!")
+
+    out = {
+        "commits": commits,
+        "aborts": aborts,
+        "abort_rate": f"{abort_rate:.6f}",
+        "tps": tps,
+        "log_tps": f"{math.log(max(1.0, float(tps))):.8f}",
+        "actual_extime": actual_extime,
+        "silo_wait_timeout_aborts": wait_to,
+        "silo_early_val_checks": ev_chk,
+        "silo_early_val_aborts": ev_abt,
+        "silo_final_global_epoch": fin_ep,
+    }
+    if expect_features:
+        fmap = dict(re.findall(r"^BASELINE_FEAT\t([a-z0-9_]+)\t(\S+)$", text, re.MULTILINE))
+        for fn in FEAT_20_NAMES:
+            if fn not in fmap:
+                raise RuntimeError(f"Missing BASELINE_FEAT {fn} in instrumented none run!")
+            fv = float(fmap[fn])
+            if not math.isfinite(fv):
+                raise RuntimeError(f"Non-finite BASELINE_FEAT {fn}={fmap[fn]}!")
+            out[fn] = f"{fv:.8f}"
+    return out
+
+feat_csv_path = out_dir / "baseline_features_raw.csv"
+targ_csv_path = out_dir / "target_runs_raw.csv"
+
+feat_fields = [
+    "run_seq", "wl_id", "family", "threads", "cpu_cap", "rep",
+    "extime", "actual_extime", "clocks_per_us", "ccbench_sha", "astro_sha",
+    "commits", "aborts", "abort_rate", "tps", "log_tps",
+    "silo_wait_timeout_aborts", "silo_early_val_checks", "silo_early_val_aborts", "silo_final_global_epoch",
+] + FEAT_20_NAMES + ["raw_file"]
+
+targ_fields = [
+    "run_seq", "wl_id", "family", "threads", "cpu_cap",
+    "variant", "flag_A", "flag_B", "flag_C", "flag_D", "flag_E",
+    "rep", "order_in_wl_rep",
+    "extime", "actual_extime", "clocks_per_us", "ccbench_sha", "astro_sha",
+    "commits", "aborts", "abort_rate", "tps", "log_tps",
+    "silo_wait_timeout_aborts", "silo_early_val_checks", "silo_early_val_aborts", "silo_final_global_epoch",
+    "raw_file",
+]
+
+run_seq = 0
+with feat_csv_path.open("w", newline="") as ff, targ_csv_path.open("w", newline="") as tf:
+    fw = csv.DictWriter(ff, fieldnames=feat_fields)
+    tw = csv.DictWriter(tf, fieldnames=targ_fields)
+    fw.writeheader()
+    tw.writeheader()
+
+    for wl_idx, row in enumerate(workloads, 1):
+        wl_id = row["wl_id"]
+        fam = row["family"]
+        threads = int(row["threads"])
+        cpu_cap = int(row["cpu_cap"])
+        numa_cmd = s2cli.sirius_numactl_prefix(cpu_cap, cores_per_numa=24)
+        wl_t0 = time.monotonic()
+
+        # 1. Three dedicated baseline feature profiling runs on `none`
+        _, feat_flags = s2cli.build_cli_args(
+            row, clocks_per_us=clocks_per_us, extime_sec=EXTIME_SEC, record_baseline_features=True
+        )
+        for rep in range(1, REPS + 1):
+            run_seq += 1
+            raw_name = f"{wl_id}__FEAT_none__r{rep}.log"
+            raw_path = raw_dir / raw_name
+            proc = subprocess.run(
+                numa_cmd + [bins["none"]] + feat_flags,
+                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=True,
+            )
+            raw_path.write_text(proc.stdout)
+            parsed = parse_common(proc.stdout, "none", expect_features=True)
+            rec = {
+                "run_seq": run_seq, "wl_id": wl_id, "family": fam,
+                "threads": threads, "cpu_cap": cpu_cap, "rep": rep,
+                "extime": EXTIME_SEC, "clocks_per_us": clocks_per_us,
+                "ccbench_sha": ccbench_sha, "astro_sha": astro_sha,
+                "raw_file": f"raw/{raw_name}",
+            }
+            rec.update(parsed)
+            fw.writerow(rec)
+        ff.flush()
+
+        # 2. Three repetitions of the 24 uninstrumented target combinations,
+        # independently shuffled per (workload, rep)
+        _, targ_flags = s2cli.build_cli_args(
+            row, clocks_per_us=clocks_per_us, extime_sec=EXTIME_SEC, record_baseline_features=False
+        )
+        for rep in range(1, REPS + 1):
+            rng = random.Random(f"{RNG_SEED_BASE}:{wl_id}:rep{rep}")
+            shuffled = list(combo_names)
+            rng.shuffle(shuffled)
+            for order_idx, var in enumerate(shuffled, 1):
+                run_seq += 1
+                raw_name = f"{wl_id}__{var}__r{rep}.log"
+                raw_path = raw_dir / raw_name
+                proc = subprocess.run(
+                    numa_cmd + [bins[var]] + targ_flags,
+                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=True,
+                )
+                raw_path.write_text(proc.stdout)
+                parsed = parse_common(proc.stdout, var, expect_features=False)
+                a, b, c, d, e = s2cli.ALL_32_COMBOS[var]
+                rec = {
+                    "run_seq": run_seq, "wl_id": wl_id, "family": fam,
+                    "threads": threads, "cpu_cap": cpu_cap,
+                    "variant": var,
+                    "flag_A": a, "flag_B": b, "flag_C": c, "flag_D": d, "flag_E": e,
+                    "rep": rep, "order_in_wl_rep": order_idx,
+                    "extime": EXTIME_SEC, "clocks_per_us": clocks_per_us,
+                    "ccbench_sha": ccbench_sha, "astro_sha": astro_sha,
+                    "raw_file": f"raw/{raw_name}",
+                }
+                rec.update(parsed)
+                tw.writerow(rec)
+            tf.flush()
+
+        wl_dt = time.monotonic() - wl_t0
+        tot_dt = (time.monotonic() - job_t0) / 60.0
+        log_progress(
+            f"[{wl_idx:02d}/48] {wl_id} ({fam}, th={threads}/cap={cpu_cap}) "
+            f"done in {wl_dt:.1f}s (elapsed {tot_dt:.1f}m, total runs={run_seq})"
+        )
+
+log_progress(f"=== STAGE 2 PHASE A COMPLETE: {run_seq} total runs (expected 3600) ===")
+PYEOF

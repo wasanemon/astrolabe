@@ -1,0 +1,873 @@
+From abe319e021d13793b6396a968e2460b04c51c439 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 20:32:04 +0900
+Subject: [PATCH 15/16] Stage 2 S2-4b: Add generic TxExecutor baseline
+ contention feature profiler (-record_baseline_features)
+
+---
+ cc/silo/bomb_silo.cc                      |   8 +
+ cc/silo/include/common.hh                 |   4 +
+ cc/silo/include/silo_baseline_features.hh | 345 ++++++++++++++++++++++
+ cc/silo/include/silo_op_element.hh        |   7 +
+ cc/silo/include/transaction.hh            |  77 +++++
+ cc/silo/tpcc_silo.cc                      |   8 +
+ cc/silo/transaction.cc                    | 124 +++++++-
+ cc/silo/ycsb_silo.cc                      |   8 +
+ 8 files changed, 580 insertions(+), 1 deletion(-)
+ create mode 100644 cc/silo/include/silo_baseline_features.hh
+
+diff --git a/cc/silo/bomb_silo.cc b/cc/silo/bomb_silo.cc
+index 1440ae4..b6a8f9e 100644
+--- a/cc/silo/bomb_silo.cc
++++ b/cc/silo/bomb_silo.cc
+@@ -37,6 +37,11 @@ int main(int argc, char* argv[]) try {
+ #endif
+ 
+   initResult(TotalThreadNum);
++  // Baseline feature profile (include/silo_baseline_features.hh): one set of
++  // counters per worker; each worker only updates its own.
++  if (FLAGS_record_baseline_features) {
++    siloBaselineFeaturesInit(TotalThreadNum);
++  }
+ 
+   ccbench::RunnerOptions opts;
+   opts.display_per_tx = true;
+@@ -76,5 +81,8 @@ int main(int argc, char* argv[]) try {
+   }
+ #endif
+ 
++  // All workers have joined: report the baseline feature profile.
++  if (FLAGS_record_baseline_features) siloDisplayBaselineFeatures();
++
+   return 0;
+ } catch (const bad_alloc&) { ERR; }
+diff --git a/cc/silo/include/common.hh b/cc/silo/include/common.hh
+index ac00cec..c798c33 100644
+--- a/cc/silo/include/common.hh
++++ b/cc/silo/include/common.hh
+@@ -49,6 +49,9 @@ DEFINE_bool(batch_simple_rr, false,
+ DEFINE_uint64(cpu_cap, 0,
+               "Max physical CPU cores to pin workers onto (0 = all configured "
+               "CPUs); worker thid pins to thid % cpu_cap.");
++DEFINE_bool(record_baseline_features, false,
++            "Record generic TxExecutor baseline contention profile (used only "
++            "in separate feature-measurement none runs).");
+ #else
+ DECLARE_uint64(clocks_per_us);
+ DECLARE_uint64(epoch_time);
+@@ -68,6 +71,7 @@ DECLARE_uint64(batch_rratio);
+ DECLARE_uint64(batch_tuples);
+ DECLARE_bool(batch_simple_rr);
+ DECLARE_uint64(cpu_cap);
++DECLARE_bool(record_baseline_features);
+ #endif
+ 
+ alignas(CACHE_LINE_SIZE) GLOBAL uint32_t TotalThreadNum;
+diff --git a/cc/silo/include/silo_baseline_features.hh b/cc/silo/include/silo_baseline_features.hh
+new file mode 100644
+index 0000000..1fc7ed5
+--- /dev/null
++++ b/cc/silo/include/silo_baseline_features.hh
+@@ -0,0 +1,345 @@
++#pragma once
++
++/**
++ * @file silo_baseline_features.hh
++ * @brief Run-time contention profile of Silo's `TxExecutor`
++ *        (`-record_baseline_features`): the source of the workload features
++ *        of docs/stage2_protocol.md 5.1.
++ *
++ * Run-time switch `FLAGS_record_baseline_features`, false by default. It is
++ * meant for separate feature-only runs: a run that measures TPS leaves it
++ * off. With the flag off `SiloFeatureStats` stays empty, and `TxExecutor`
++ * reads no clock and updates no counter for the profile.
++ *
++ * The profile knows nothing about the workload: every number comes from
++ * what `TxExecutor` itself sees (reads, scans, the read and write sets,
++ * lock and validation failures), so YCSB, TPC-C and BoMB are profiled by
++ * the same code. An entrypoint only calls siloBaselineFeaturesInit() before
++ * the workers start and siloDisplayBaselineFeatures() after they joined.
++ *
++ * Nothing is counted during reconnaissance (`TxExecutor::reconnoitering_`),
++ * and an attempt that the benchmark quit signal ended is not counted.
++ */
++
++#include <algorithm>
++#include <array>
++#include <cmath>
++#include <cstddef>
++#include <cstdint>
++#include <functional>
++#include <iomanip>
++#include <iostream>
++#include <sstream>
++#include <utility>
++#include <vector>
++
++#include "common.hh"
++#include "tuple.hh"
++
++#include "../../../include/cache_line_size.hh"
++
++/// Why an attempt ended in a concurrency abort, as far as `TxExecutor`
++/// recorded it. An attempt that aborts with `UNSET` counts as
++/// `ABORT_VAL_LOCKED`.
++enum class SiloFeatAbortReason : std::uint8_t {
++  UNSET = 0,
++  /// A write lock could not be taken (lockWriteSet(),
++  /// read_early_lock_tuple()).
++  ABORT_LOCK_FAIL,
++  /// validationPhase() found a row of the read set with another version.
++  ABORT_TID_CHANGED,
++  /// Everything else: a read met a locked row and gave up, validationPhase()
++  /// found a read row locked by another transaction or a scanned Masstree
++  /// node with another version, insert() found such a node.
++  ABORT_VAL_LOCKED,
++};
++
++/**
++ * Counters of one worker thread. A worker only updates its own element of
++ * `SiloFeatureStats` while the benchmark runs; they are summed after every
++ * worker has joined. Cache-line aligned so that neighbouring threads'
++ * counters do not false-share.
++ */
++struct alignas(CACHE_LINE_SIZE) SiloThreadFeatureStats {
++  /// Size of the Space-Saving sketch of the rows that caused conflicts.
++  static constexpr std::size_t kConflictSlots = 64;
++
++  /// One counter of the sketch; `ptr_ == nullptr` marks a free slot.
++  struct ConflictSlot {
++    const Tuple* ptr_ = nullptr;
++    std::uint64_t count_ = 0;
++  };
++
++  // Attempts. A concurrency abort is one the caller retries; a user abort
++  // is the rollback the workload asked for.
++  std::uint64_t commits_ = 0;
++  std::uint64_t concurrency_aborts_ = 0;
++  std::uint64_t user_aborts_ = 0;
++  /// Sums of the read set and write set sizes of the committed attempts.
++  std::uint64_t commit_read_set_sum_ = 0;
++  std::uint64_t commit_write_set_sum_ = 0;
++
++  /// Rows looked up in the index and then read from the shared database:
++  /// point reads of a row found in the index, plus the rows of scans. A
++  /// read answered from the local read or write set is not counted.
++  std::uint64_t total_reads_ = 0;
++  /// Of `total_reads_`: point reads declared `ReadIntent::ForUpdate`.
++  std::uint64_t for_update_reads_ = 0;
++  /// Of `total_reads_`: rows read by scan().
++  std::uint64_t scan_tuple_reads_ = 0;
++  /// read_internal() calls that saw the row locked at least once.
++  std::uint64_t reader_lock_encounters_ = 0;
++
++  // Concurrency aborts by reason; they add up to `concurrency_aborts_`.
++  std::uint64_t abort_lock_fail_ = 0;
++  std::uint64_t abort_tid_changed_ = 0;
++  std::uint64_t abort_val_locked_ = 0;
++  /// Sum of read set size + write set size over the concurrency aborts.
++  std::uint64_t abort_ops_work_sum_ = 0;
++
++  /// Attempts whose validationPhase() failed on a row of the read set, and
++  /// the rows it failed on. validationPhase() stops at the first such row,
++  /// so both count the same events.
++  std::uint64_t val_fail_attempts_ = 0;
++  std::uint64_t val_fail_tuples_ = 0;
++  /// Of `val_fail_tuples_`: rows that were read `ReadIntent::ReadOnly`.
++  std::uint64_t val_fail_readonly_tuples_ = 0;
++  /// Calls of recordConflict().
++  std::uint64_t total_tuple_conflicts_ = 0;
++
++  // Number and total TSC cycles of the counted attempts, split into the
++  // first attempt of a transaction and its retries.
++  std::uint64_t first_attempt_count_ = 0;
++  std::uint64_t first_attempt_cycles_ = 0;
++  std::uint64_t retry_attempt_count_ = 0;
++  std::uint64_t retry_attempt_cycles_ = 0;
++
++  /// Sum over `val_fail_attempts_` of `(i + 0.5) / |read set|`, where `i`
++  /// is the read set index of the row validationPhase() failed on.
++  double first_conflict_rel_pos_sum_ = 0.0;
++
++  /// The sketch. Slots are taken front to back and never freed, so the
++  /// used slots are always a prefix.
++  std::array<ConflictSlot, kConflictSlots> conflict_slots_{};
++
++  /**
++   * @brief Counts one conflict on row `ptr` (Space-Saving).
++   *
++   * A row with a slot gets its count raised. A new row takes a free slot
++   * with count 1; without a free slot it replaces the row with the smallest
++   * count and continues from that count plus one. So a slot's count is
++   * never below the row's true number of conflicts in this thread.
++   */
++  void recordConflict(const Tuple* ptr) {
++    ++total_tuple_conflicts_;
++    ConflictSlot* min_slot = conflict_slots_.data();
++    for (ConflictSlot& slot : conflict_slots_) {
++      if (slot.ptr_ == ptr) {
++        ++slot.count_;
++        return;
++      }
++      if (slot.ptr_ == nullptr) {
++        slot = {ptr, 1};
++        return;
++      }
++      if (slot.count_ < min_slot->count_) min_slot = &slot;
++    }
++    *min_slot = {ptr, min_slot->count_ + 1};
++  }
++};
++
++/// One element per worker thread, or empty when the profile is off.
++/// Sized once by siloBaselineFeaturesInit() before the workers start.
++inline std::vector<SiloThreadFeatureStats> SiloFeatureStats;
++
++/// Allocates the counters of `thread_num` workers. Call it before the
++/// workers start, and only when `FLAGS_record_baseline_features` is set.
++inline void siloBaselineFeaturesInit(std::size_t thread_num) {
++  SiloFeatureStats = std::vector<SiloThreadFeatureStats>(thread_num);
++}
++
++namespace silo_baseline_features_detail {
++
++struct NamedCounter {
++  const char* name_;
++  std::uint64_t SiloThreadFeatureStats::* member_;
++};
++
++/// The `BASELINE_RAW` lines, in output order.
++inline constexpr NamedCounter kRawCounters[] = {
++    {"commits", &SiloThreadFeatureStats::commits_},
++    {"concurrency_aborts", &SiloThreadFeatureStats::concurrency_aborts_},
++    {"user_aborts", &SiloThreadFeatureStats::user_aborts_},
++    {"commit_read_set_sum", &SiloThreadFeatureStats::commit_read_set_sum_},
++    {"commit_write_set_sum", &SiloThreadFeatureStats::commit_write_set_sum_},
++    {"total_reads", &SiloThreadFeatureStats::total_reads_},
++    {"for_update_reads", &SiloThreadFeatureStats::for_update_reads_},
++    {"scan_tuple_reads", &SiloThreadFeatureStats::scan_tuple_reads_},
++    {"reader_lock_encounters",
++     &SiloThreadFeatureStats::reader_lock_encounters_},
++    {"abort_lock_fail", &SiloThreadFeatureStats::abort_lock_fail_},
++    {"abort_tid_changed", &SiloThreadFeatureStats::abort_tid_changed_},
++    {"abort_val_locked", &SiloThreadFeatureStats::abort_val_locked_},
++    {"abort_ops_work_sum", &SiloThreadFeatureStats::abort_ops_work_sum_},
++    {"val_fail_attempts", &SiloThreadFeatureStats::val_fail_attempts_},
++    {"val_fail_tuples", &SiloThreadFeatureStats::val_fail_tuples_},
++    {"val_fail_readonly_tuples",
++     &SiloThreadFeatureStats::val_fail_readonly_tuples_},
++    {"total_tuple_conflicts",
++     &SiloThreadFeatureStats::total_tuple_conflicts_},
++    {"first_attempt_count", &SiloThreadFeatureStats::first_attempt_count_},
++    {"first_attempt_cycles", &SiloThreadFeatureStats::first_attempt_cycles_},
++    {"retry_attempt_count", &SiloThreadFeatureStats::retry_attempt_count_},
++    {"retry_attempt_cycles", &SiloThreadFeatureStats::retry_attempt_cycles_},
++};
++
++/// The per-row conflict counts of every thread's sketch, added up per row
++/// and sorted from the largest down.
++inline std::vector<std::uint64_t> mergedConflictCounts() {
++  std::vector<SiloThreadFeatureStats::ConflictSlot> slots;
++  for (const SiloThreadFeatureStats& stats : SiloFeatureStats) {
++    for (const auto& slot : stats.conflict_slots_) {
++      if (slot.ptr_ != nullptr) slots.push_back(slot);
++    }
++  }
++  std::sort(slots.begin(), slots.end(), [](const auto& a, const auto& b) {
++    return std::less<const Tuple*>()(a.ptr_, b.ptr_);
++  });
++
++  std::vector<std::uint64_t> counts;
++  const Tuple* last = nullptr;
++  for (const auto& slot : slots) {
++    if (counts.empty() || slot.ptr_ != last) {
++      counts.push_back(slot.count_);
++      last = slot.ptr_;
++    } else {
++      counts.back() += slot.count_;
++    }
++  }
++  std::sort(counts.begin(), counts.end(), std::greater<>());
++  return counts;
++}
++
++} // namespace silo_baseline_features_detail
++
++/**
++ * @brief Sums the counters of every worker and prints them to stdout,
++ * followed by the 20 features of docs/stage2_protocol.md 5.1:
++ * `BASELINE_RAW\t<name>\t<uint64>` and `BASELINE_FEAT\t<name>\t<double>`
++ * lines, the doubles with 8 significant digits.
++ *
++ * Call it on the main thread after every worker has joined. Rates are per
++ * `FLAGS_extime` seconds, the divisor of the reported TPS. Every feature is
++ * finite: a ratio without any event in its denominator is 0, except
++ * `first_conflict_rel_pos`, which is then 0.5.
++ *
++ * The two `conflict_top*_share` features come from sketches: a sketch count
++ * can exceed the true count, so both sums are capped at the number of
++ * conflicts, which keeps `0 <= top1 <= top8 <= 1`.
++ */
++inline void siloDisplayBaselineFeatures() {
++  namespace detail = silo_baseline_features_detail;
++
++  // Only the counters of `total` are used, not its sketch.
++  SiloThreadFeatureStats total;
++  for (const SiloThreadFeatureStats& stats : SiloFeatureStats) {
++    for (const detail::NamedCounter& counter : detail::kRawCounters) {
++      total.*counter.member_ += stats.*counter.member_;
++    }
++    total.first_conflict_rel_pos_sum_ += stats.first_conflict_rel_pos_sum_;
++  }
++
++  const std::vector<std::uint64_t> conflict_counts =
++      detail::mergedConflictCounts();
++  std::uint64_t top1 = 0;
++  std::uint64_t top8 = 0;
++  for (std::size_t i = 0; i < conflict_counts.size() && i < 8; ++i) {
++    if (i == 0) top1 = conflict_counts[i];
++    top8 += conflict_counts[i];
++  }
++  top1 = std::min(top1, total.total_tuple_conflicts_);
++  top8 = std::min(top8, total.total_tuple_conflicts_);
++
++  const auto dbl = [](std::uint64_t v) { return static_cast<double>(v); };
++  /// `num / den`, with a denominator of at least 1.
++  const auto ratio = [&](std::uint64_t num, std::uint64_t den) {
++    return dbl(num) / std::max(1.0, dbl(den));
++  };
++
++  const double threads = dbl(TotalThreadNum);
++  const std::uint64_t eff_cpu_cap =
++      FLAGS_cpu_cap > 0 ? std::min<std::uint64_t>(FLAGS_cpu_cap, TotalThreadNum)
++                        : TotalThreadNum;
++  const std::uint64_t cpu_cap =
++      FLAGS_cpu_cap > 0 ? FLAGS_cpu_cap : TotalThreadNum;
++  // A run of 0 seconds has no rate; keep the division defined.
++  const double extime_sec = dbl(std::max<std::uint64_t>(1, FLAGS_extime));
++
++  const std::uint64_t commits = total.commits_;
++  const std::uint64_t aborts = total.concurrency_aborts_;
++
++  const std::pair<const char*, double> features[] = {
++      {"log2_threads", std::log2(threads)},
++      {"log2_numa_nodes",
++       std::log2(dbl(std::max<std::uint64_t>(1, (eff_cpu_cap + 23) / 24)))},
++      {"oversub_log2", std::log2(std::max(1.0, threads / dbl(cpu_cap)))},
++      {"abort_rate", ratio(aborts, commits + aborts)},
++      {"log_tps_per_thread",
++       std::log(std::max(1.0, dbl(commits) / extime_sec) / threads)},
++      {"avg_read_set",
++       std::log(1.0 + ratio(total.commit_read_set_sum_, commits))},
++      {"avg_write_set",
++       std::log(1.0 + ratio(total.commit_write_set_sum_, commits))},
++      {"write_to_read_ratio",
++       ratio(total.commit_write_set_sum_,
++             total.commit_read_set_sum_ + total.commit_write_set_sum_)},
++      {"for_update_share", ratio(total.for_update_reads_, total.total_reads_)},
++      {"scan_op_share", ratio(total.scan_tuple_reads_, total.total_reads_)},
++      {"abort_share_lock_fail", ratio(total.abort_lock_fail_, aborts)},
++      {"abort_share_tid_changed", ratio(total.abort_tid_changed_, aborts)},
++      {"abort_share_val_locked", ratio(total.abort_val_locked_, aborts)},
++      {"reader_lock_wait_rate",
++       ratio(total.reader_lock_encounters_, total.total_reads_)},
++      {"avg_abort_ops_work",
++       aborts > 0
++           ? std::log(1.0 + dbl(total.abort_ops_work_sum_) / dbl(aborts))
++           : 0.0},
++      {"first_conflict_rel_pos",
++       total.val_fail_attempts_ > 0
++           ? total.first_conflict_rel_pos_sum_ / dbl(total.val_fail_attempts_)
++           : 0.5},
++      {"conflict_readonly_share",
++       total.val_fail_tuples_ > 0 ? dbl(total.val_fail_readonly_tuples_) /
++                                        dbl(total.val_fail_tuples_)
++                                  : 0.0},
++      {"conflict_top1_share",
++       total.total_tuple_conflicts_ > 0
++           ? dbl(top1) / dbl(total.total_tuple_conflicts_)
++           : 0.0},
++      {"conflict_top8_share",
++       total.total_tuple_conflicts_ > 0
++           ? dbl(top8) / dbl(total.total_tuple_conflicts_)
++           : 0.0},
++      {"retry_speedup_ratio",
++       (total.first_attempt_count_ > 0 && total.retry_attempt_count_ > 0 &&
++        total.retry_attempt_cycles_ > 0 && total.first_attempt_cycles_ > 0)
++           ? std::log(
++                 (dbl(total.first_attempt_cycles_) /
++                  dbl(total.first_attempt_count_)) /
++                 (dbl(total.retry_attempt_cycles_) /
++                  dbl(total.retry_attempt_count_)))
++           : 0.0},
++  };
++
++  // Formatted apart from std::cout, whose precision stays as it was.
++  std::ostringstream out;
++  out << std::setprecision(8);
++  for (const detail::NamedCounter& counter : detail::kRawCounters) {
++    out << "BASELINE_RAW\t" << counter.name_ << '\t' << total.*counter.member_
++        << '\n';
++  }
++  for (const auto& [name, value] : features) {
++    out << "BASELINE_FEAT\t" << name << '\t' << value << '\n';
++  }
++  std::cout << out.str() << std::flush;
++}
+diff --git a/cc/silo/include/silo_op_element.hh b/cc/silo/include/silo_op_element.hh
+index 6ad29c2..7fc202a 100644
+--- a/cc/silo/include/silo_op_element.hh
++++ b/cc/silo/include/silo_op_element.hh
+@@ -14,6 +14,13 @@ public:
+   // has held it since. Always false when SILO_EARLY_LOCK_HOT == 0; the
+   // member exists in every build to keep the element layout the same.
+   bool early_locked_ = false;
++  // Baseline feature profile (silo_baseline_features.hh): the intent the
++  // point read that added this element was declared with. Only
++  // TxExecutor::read() sets it, and only while `-record_baseline_features`
++  // is on: it is ReadOnly for a row read by scan(), and for every row while
++  // the profile is off. One byte in the padding after `early_locked_`: the
++  // element layout stays the same.
++  ReadIntent intent_ = ReadIntent::ReadOnly;
+ #if CCBENCH_TRACE
+   // What this read observed, for the execution trace (silo_trace_v2.hh):
+   // the version of the row (see Tuple::trace_writer_id_ / trace_version_)
+diff --git a/cc/silo/include/transaction.hh b/cc/silo/include/transaction.hh
+index c5d5cfe..f558dd3 100644
+--- a/cc/silo/include/transaction.hh
++++ b/cc/silo/include/transaction.hh
+@@ -18,6 +18,7 @@
+ #include "log.hh"
+ #include "silo_op_element.hh"
+ #include "scan_callback.hh"
++#include "silo_baseline_features.hh"
+ #include "tuple.hh"
+ #if CCBENCH_TRACE
+ #include "silo_trace_v2.hh"
+@@ -137,6 +138,28 @@ public:
+   SiloTraceBuffer* trace_ = nullptr;
+ #endif
+ 
++  /**
++   * Baseline feature profile (silo_baseline_features.hh): whether this
++   * worker records it, `FLAGS_record_baseline_features` when the executor
++   * was built. While it is false, which is every run that measures TPS, the
++   * executor reads no clock and updates no counter for the profile, and the
++   * `feat_*` members below keep their initial values.
++   */
++  const bool record_features_ = FLAGS_record_baseline_features;
++  /// This worker's counters; nullptr iff `record_features_` is false.
++  SiloThreadFeatureStats* feat_stats_ = nullptr;
++  /// rdtscp() of the begin() that started the current attempt.
++  std::uint64_t feat_attempt_start_tsc_ = 0;
++  /// True iff the current attempt retries a transaction whose previous
++  /// attempt ended in a concurrency abort.
++  bool feat_next_is_retry_ = false;
++  /// True while scan() reads the rows it found, so that read_internal()
++  /// can tell a row of a scan from a point read. Only ever set while the
++  /// profile is recorded.
++  bool feat_in_scan_ = false;
++  /// Why the current attempt is aborting, if a reason was recorded.
++  SiloFeatAbortReason feat_abort_reason_ = SiloFeatAbortReason::UNSET;
++
+   // char write_val_[VAL_SIZE];
+   // // used by fast approach for benchmark
+   // char return_val_[VAL_SIZE];
+@@ -163,6 +186,16 @@ public:
+       trace_ = &SiloTraceBuffers[thid_];
+     }
+ #endif
++    if (record_features_) {
++      if (thid_ >= SiloFeatureStats.size()) {
++        std::cout << "FLAGS_record_baseline_features is set, but this binary "
++                     "did not call siloBaselineFeaturesInit(): the baseline "
++                     "feature profile is not supported by it."
++                  << std::endl;
++        ERR;
++      }
++      feat_stats_ = &SiloFeatureStats[thid_];
++    }
+   }
+ 
+   /**
+@@ -474,6 +507,50 @@ private:
+                                      const WriteElement<Tuple>* locked_ws_begin,
+                                      const WriteElement<Tuple>* locked_ws_end);
+ 
++  /// True iff what happens now counts in the baseline feature profile: the
++  /// profile is recorded and this is not reconnaissance.
++  [[nodiscard]] bool featRecording() const {
++    return record_features_ && !reconnoitering_;
++  }
++
++  /// Notes why the current attempt is aborting and counts one conflict on
++  /// row `tuple`. Call it only while featRecording().
++  void featConflict(SiloFeatAbortReason reason, const Tuple* tuple) {
++    feat_abort_reason_ = reason;
++    feat_stats_->recordConflict(tuple);
++  }
++
++  /// featConflict() for the row `re` of the read set, the first one
++  /// validationPhase() failed on. Call it only while featRecording().
++  void featValidationFailure(SiloFeatAbortReason reason,
++                             const ReadElement<Tuple>& re) {
++    SiloThreadFeatureStats& stats = *feat_stats_;
++    // read_set_ is in the order the rows were read, so the index of `re` is
++    // how far into its reads the transaction was when it read this row.
++    const auto idx = static_cast<std::size_t>(&re - read_set_.data());
++    ++stats.val_fail_attempts_;
++    stats.first_conflict_rel_pos_sum_ +=
++        (static_cast<double>(idx) + 0.5) /
++        static_cast<double>(read_set_.size());
++    ++stats.val_fail_tuples_;
++    if (re.intent_ == ReadIntent::ReadOnly) ++stats.val_fail_readonly_tuples_;
++    featConflict(reason, re.rcdptr_);
++  }
++
++  /// Adds the time since begin() to the first-attempt or the retry timing.
++  /// Call it only while featRecording(), when the attempt ends.
++  void featCountAttemptCycles() {
++    SiloThreadFeatureStats& stats = *feat_stats_;
++    const std::uint64_t cycles = rdtscp() - feat_attempt_start_tsc_;
++    if (feat_next_is_retry_) {
++      ++stats.retry_attempt_count_;
++      stats.retry_attempt_cycles_ += cycles;
++    } else {
++      ++stats.first_attempt_count_;
++      stats.first_attempt_cycles_ += cycles;
++    }
++  }
++
+ #if CCBENCH_TRACE
+   /// True iff a read or scan that completes now belongs to the trace: a
+   /// trace is recorded, this is not reconnaissance, and an attempt is open.
+diff --git a/cc/silo/tpcc_silo.cc b/cc/silo/tpcc_silo.cc
+index 2c0ee40..43ca12e 100644
+--- a/cc/silo/tpcc_silo.cc
++++ b/cc/silo/tpcc_silo.cc
+@@ -196,6 +196,11 @@ int main(int argc, char* argv[]) try {
+ #endif
+ 
+   initResult(TotalThreadNum);
++  // Baseline feature profile (include/silo_baseline_features.hh): one set of
++  // counters per worker; each worker only updates its own.
++  if (FLAGS_record_baseline_features) {
++    siloBaselineFeaturesInit(TotalThreadNum);
++  }
+ 
+   ccbench::RunnerOptions opts;
+   opts.display_per_tx = true;
+@@ -234,5 +239,8 @@ int main(int argc, char* argv[]) try {
+   }
+ #endif
+ 
++  // All workers have joined: report the baseline feature profile.
++  if (FLAGS_record_baseline_features) siloDisplayBaselineFeatures();
++
+   return 0;
+ } catch (const bad_alloc&) { ERR; }
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index 4a56114..bee8c69 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -186,6 +186,35 @@ void TxExecutor::abort(bool is_user_abort) {
+   }
+ #endif
+ 
++  // Baseline feature profile: the attempt ends here. Before the read and
++  // write sets are cleared, and before any backoff.
++  if (unlikely(featRecording())) {
++    SiloThreadFeatureStats& stats = *feat_stats_;
++    if (is_user_abort) {
++      // Not a concurrency abort: the next begin() is a new transaction.
++      ++stats.user_aborts_;
++      feat_next_is_retry_ = false;
++    } else if (!loadAcquire(quit_)) {
++      featCountAttemptCycles();
++      feat_next_is_retry_ = true;
++      ++stats.concurrency_aborts_;
++      stats.abort_ops_work_sum_ += read_set_.size() + write_set_.size();
++      switch (feat_abort_reason_) {
++        case SiloFeatAbortReason::ABORT_LOCK_FAIL:
++          ++stats.abort_lock_fail_;
++          break;
++        case SiloFeatAbortReason::ABORT_TID_CHANGED:
++          ++stats.abort_tid_changed_;
++          break;
++        case SiloFeatAbortReason::ABORT_VAL_LOCKED:
++        case SiloFeatAbortReason::UNSET:
++          ++stats.abort_val_locked_;
++          break;
++      }
++    }
++    feat_abort_reason_ = SiloFeatAbortReason::UNSET;
++  }
++
+   // remove inserted records
+   for (auto& we : write_set_) {
+     if (we.op_ == OpType::INSERT) { retire_insert(we); }
+@@ -241,6 +270,12 @@ void TxExecutor::abort(bool is_user_abort) {
+ }
+ 
+ void TxExecutor::begin() {
++  // Baseline feature profile: one attempt per begin(). reconnoiter_end()
++  // restarts the attempt this way, so its time excludes the reconnaissance.
++  if (unlikely(featRecording())) {
++    feat_abort_reason_ = SiloFeatAbortReason::UNSET;
++    feat_attempt_start_tsc_ = rdtscp();
++  }
+   // Announce the epoch before obtaining index pointers, and keep it pinned
+   // until this transaction has finished using its read/write sets.
+   atomicStoreThLocalEpoch(thid_, atomicLoadGE());
+@@ -309,6 +344,9 @@ Status TxExecutor::insert(Storage s, std::string_view key, TupleBody&& body) {
+       if (it != node_map_.end()) {
+         if (unlikely(it->second != insert_info.old_version)) {
+           status_ = TransactionStatus::aborted;
++          if (featRecording()) {
++            feat_abort_reason_ = SiloFeatAbortReason::ABORT_VAL_LOCKED;
++          }
+           return Status::ERROR_CONCURRENT_WRITE_OR_DELETE;
+         }
+         // otherwise, bump the version
+@@ -415,6 +453,10 @@ void TxExecutor::lockWriteSet() {
+ #if NO_WAIT_LOCKING_IN_VALIDATION
+         this->status_ = TransactionStatus::aborted;
+         if (itr != write_set_.begin()) unlockWriteSet(itr);
++        // After the unlock: the profile never lengthens a lock hold.
++        if (unlikely(featRecording())) {
++          featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, itr->rcdptr_);
++        }
+         return;
+ #elif NO_WAIT_OF_TICTOC
+         if (itr != write_set_.begin()) unlockWriteSet(itr);
+@@ -428,6 +470,9 @@ void TxExecutor::lockWriteSet() {
+           ++wait_timeout_aborts_;
+           this->status_ = TransactionStatus::aborted;
+           unlockWriteSet(itr);
++          if (unlikely(featRecording())) {
++            featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, itr->rcdptr_);
++          }
+           return;
+         }
+         _mm_pause();
+@@ -444,6 +489,10 @@ void TxExecutor::lockWriteSet() {
+     if (expected.absent) {
+       unlockWriteSet(itr + 1);
+       this->status_ = TransactionStatus::aborted;
++      // The lock was taken, but on a row another transaction deleted.
++      if (unlikely(featRecording())) {
++        featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, itr->rcdptr_);
++      }
+       return;
+     }
+ 
+@@ -494,6 +543,13 @@ Status TxExecutor::read(Storage s, std::string_view key, TupleBody** body,
+ #endif
+   if (tuple == nullptr) return Status::WARN_NOT_FOUND;
+ 
++  // Baseline feature profile: a point read of the shared row, on either
++  // path below.
++  if (unlikely(featRecording())) {
++    ++feat_stats_->total_reads_;
++    if (intent == ReadIntent::ForUpdate) ++feat_stats_->for_update_reads_;
++  }
++
+ #if SILO_EARLY_LOCK_HOT
+   // Design change A: the first access to a row that is about to be updated
+   // and is hot right now takes the write lock before reading. The row found
+@@ -509,6 +565,8 @@ Status TxExecutor::read(Storage s, std::string_view key, TupleBody** body,
+     if (stat != Status::OK) { return stat; }
+     *body = &(read_set_.back().body_);
+   }
++  // For validationPhase(): how the row it may fail on was read.
++  if (unlikely(record_features_)) read_set_.back().intent_ = intent;
+ 
+ FINISH_READ:
+ #if ADD_ANALYSIS
+@@ -532,6 +590,14 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+   LockWait wait;
+ #endif
+ 
++  // Baseline feature profile: a row read by scan(); read() counts its own.
++  if (unlikely(feat_in_scan_)) {
++    ++feat_stats_->total_reads_;
++    ++feat_stats_->scan_tuple_reads_;
++  }
++  // Whether this call has counted in reader_lock_encounters_.
++  bool feat_lock_counted = false;
++
+   //(a) reads the TID word, spinning until the lock is clear
+ 
+   expected.obj_ = loadAcquire(tuple->tidword_.obj_);
+@@ -544,15 +610,26 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+       return Status::ERROR_PREEMPTIVE_ABORT;
+     }
+     while (expected.lock) {
++      // Baseline feature profile: once per call, however long it spins.
++      if (unlikely(featRecording()) && !feat_lock_counted) {
++        ++feat_stats_->reader_lock_encounters_;
++        feat_lock_counted = true;
++      }
+       // Uncommitted INSERTs are owned before validation, so waiting here
+       // can prevent their owning transactions from making progress.
+       if (expected.absent) {
+         status_ = TransactionStatus::aborted;
++        if (unlikely(featRecording())) {
++          featConflict(SiloFeatAbortReason::ABORT_VAL_LOCKED, tuple);
++        }
+         return Status::ERROR_CONCURRENT_WRITE_OR_DELETE;
+       }
+ #if SILO_READER_NO_WAIT
+       // Design change E: a reader never waits for a writer.
+       status_ = TransactionStatus::aborted;
++      if (unlikely(featRecording())) {
++        featConflict(SiloFeatAbortReason::ABORT_VAL_LOCKED, tuple);
++      }
+       return Status::ERROR_LOCK_FAILED;
+ #else
+       if (loadAcquire(quit_)) {
+@@ -564,6 +641,9 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+       if (lockWaitExpired(wait, s, key, nullptr, nullptr)) {
+         ++wait_timeout_aborts_;
+         status_ = TransactionStatus::aborted;
++        if (unlikely(featRecording())) {
++          featConflict(SiloFeatAbortReason::ABORT_VAL_LOCKED, tuple);
++        }
+         return Status::ERROR_LOCK_FAILED;
+       }
+       _mm_pause();
+@@ -631,6 +711,9 @@ Status TxExecutor::read_early_lock_tuple(Storage s, std::string_view key,
+     // A deleted row or an uncommitted INSERT: never lock it.
+     if (expected.absent) {
+       status_ = TransactionStatus::aborted;
++      if (unlikely(featRecording())) {
++        featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, tuple);
++      }
+       return Status::ERROR_CONCURRENT_WRITE_OR_DELETE;
+     }
+     if (expected.lock) {
+@@ -640,6 +723,9 @@ Status TxExecutor::read_early_lock_tuple(Storage s, std::string_view key,
+       }
+ #if NO_WAIT_LOCKING_IN_VALIDATION
+       status_ = TransactionStatus::aborted;
++      if (unlikely(featRecording())) {
++        featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, tuple);
++      }
+       return Status::ERROR_LOCK_FAILED;
+ #else
+       // Design change B: wait for the lock, but not forever. No write lock
+@@ -647,6 +733,9 @@ Status TxExecutor::read_early_lock_tuple(Storage s, std::string_view key,
+       if (lockWaitExpired(wait, s, key, nullptr, nullptr)) {
+         ++wait_timeout_aborts_;
+         status_ = TransactionStatus::aborted;
++        if (unlikely(featRecording())) {
++          featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, tuple);
++        }
+         return Status::ERROR_LOCK_FAILED;
+       }
+       _mm_pause();
+@@ -763,14 +852,22 @@ Status TxExecutor::scan(const Storage s, std::string_view left_key,
+     return Status::ERROR_CONCURRENT_WRITE_OR_DELETE;
+   }
+ 
++  // Baseline feature profile: read_internal() counts the rows read below
++  // as rows of a scan.
++  const bool feat_scan = featRecording();
++  if (unlikely(feat_scan)) feat_in_scan_ = true;
+   for (auto&& itr : scan_res) {
+     WriteElement<Tuple>* we = searchWriteSet(s, itr->body_.get_key());
+     if (we) continue;
+     if (searchReadSet(s, itr->body_.get_key())) continue;
+ 
+     Status stat = read_internal(s, itr->body_.get_key(), itr);
+-    if (stat != Status::OK && stat != Status::WARN_NOT_FOUND) { return stat; }
++    if (stat != Status::OK && stat != Status::WARN_NOT_FOUND) {
++      if (unlikely(feat_scan)) feat_in_scan_ = false;
++      return stat;
++    }
+   }
++  if (unlikely(feat_scan)) feat_in_scan_ = false;
+ 
+   // Adding reads can relocate read_set_ elements. Materialize pointers only
+   // after all reads are collected, preserving the index scan's key order.
+@@ -879,6 +976,11 @@ bool TxExecutor::validationPhase() { // Validation Phase
+ #endif
+       this->status_ = TransactionStatus::aborted;
+       unlockWriteSet();
++      // Baseline feature profile: recorded on the way out, after the
++      // unlock, so the check itself and the lock hold are as without it.
++      if (unlikely(featRecording())) {
++        featValidationFailure(SiloFeatAbortReason::ABORT_TID_CHANGED, *itr);
++      }
+       return false;
+     }
+     // 2
+@@ -900,6 +1002,9 @@ bool TxExecutor::validationPhase() { // Validation Phase
+ #endif
+       this->status_ = TransactionStatus::aborted;
+       unlockWriteSet();
++      if (unlikely(featRecording())) {
++        featValidationFailure(SiloFeatAbortReason::ABORT_VAL_LOCKED, *itr);
++      }
+       return false;
+     }
+     max_rset_ = std::max(max_rset_, check);
+@@ -911,6 +1016,9 @@ bool TxExecutor::validationPhase() { // Validation Phase
+     if (node->full_version_value() != it.second) {
+       this->status_ = TransactionStatus::aborted;
+       unlockWriteSet();
++      if (unlikely(featRecording())) {
++        feat_abort_reason_ = SiloFeatAbortReason::ABORT_VAL_LOCKED;
++      }
+       return false;
+     }
+   }
+@@ -1133,6 +1241,20 @@ void TxExecutor::writePhase() {
+   if (trace_commit) trace_->endAttempt('C');
+ #endif
+ 
++  // Baseline feature profile: the attempt ends here, committed. After every
++  // lock was released, before the read and write sets are cleared.
++  if (unlikely(featRecording())) {
++    if (!loadAcquire(quit_)) {
++      SiloThreadFeatureStats& stats = *feat_stats_;
++      featCountAttemptCycles();
++      feat_next_is_retry_ = false;
++      ++stats.commits_;
++      stats.commit_read_set_sum_ += read_set_.size();
++      stats.commit_write_set_sum_ += write_set_.size();
++    }
++    feat_abort_reason_ = SiloFeatAbortReason::UNSET;
++  }
++
+   gc_records();
+   read_set_.clear();
+   write_set_.clear();
+diff --git a/cc/silo/ycsb_silo.cc b/cc/silo/ycsb_silo.cc
+index 035c8b2..5b5d549 100644
+--- a/cc/silo/ycsb_silo.cc
++++ b/cc/silo/ycsb_silo.cc
+@@ -226,6 +226,11 @@ int main(int argc, char* argv[]) try {
+ #endif
+ 
+   initResult(TotalThreadNum);
++  // Baseline feature profile (include/silo_baseline_features.hh): one set of
++  // counters per worker; each worker only updates its own.
++  if (FLAGS_record_baseline_features) {
++    siloBaselineFeaturesInit(TotalThreadNum);
++  }
+ 
+   // The hot/cold extended workload reports commits / aborts separately for
+   // the transactions that write the hot row and those that only read it;
+@@ -297,5 +302,8 @@ int main(int argc, char* argv[]) try {
+   }
+ #endif
+ 
++  // All workers have joined: report the baseline feature profile.
++  if (FLAGS_record_baseline_features) siloDisplayBaselineFeatures();
++
+   return 0;
+ } catch (const bad_alloc&) { ERR; }
+-- 
+2.34.1
+

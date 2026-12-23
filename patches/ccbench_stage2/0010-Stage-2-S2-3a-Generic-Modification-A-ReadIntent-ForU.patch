@@ -1,0 +1,911 @@
+From 87c8b908d582754e9fa6569e69dd369b50700f51 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 18:53:46 +0900
+Subject: [PATCH 10/16] Stage 2 S2-3a: Generic Modification A
+ (ReadIntent::ForUpdate + per-tuple contention temperature)
+
+---
+ cc/silo/include/silo_op_element.hh |  12 ++
+ cc/silo/include/transaction.hh     | 102 +++++++++-------
+ cc/silo/include/tuple.hh           |  34 ++++++
+ cc/silo/transaction.cc             | 189 ++++++++++++++++++++++-------
+ include/bomb.hh                    |   9 +-
+ include/tpcc/tpcc_tx_delivery.hh   |   9 +-
+ include/tpcc/tpcc_tx_neworder.hh   |   9 +-
+ include/tpcc/tpcc_tx_payment.hh    |  13 +-
+ include/tx_executor_concept.hh     |  25 ++++
+ include/workload.hh                |  13 ++
+ include/ycsb.hh                    |  32 ++---
+ 11 files changed, 338 insertions(+), 109 deletions(-)
+
+diff --git a/cc/silo/include/silo_op_element.hh b/cc/silo/include/silo_op_element.hh
+index fe9d40e..6ad29c2 100644
+--- a/cc/silo/include/silo_op_element.hh
++++ b/cc/silo/include/silo_op_element.hh
+@@ -9,6 +9,11 @@ class ReadElement : public OpElement<T> {
+ public:
+   using OpElement<T>::OpElement;
+   TupleBody body_;
++  // Design change A (SILO_EARLY_LOCK_HOT): true iff this transaction took
++  // the row's write lock when it read the row (read_early_lock_tuple()) and
++  // has held it since. Always false when SILO_EARLY_LOCK_HOT == 0; the
++  // member exists in every build to keep the element layout the same.
++  bool early_locked_ = false;
+ #if CCBENCH_TRACE
+   // What this read observed, for the execution trace (silo_trace_v2.hh):
+   // the version of the row (see Tuple::trace_writer_id_ / trace_version_)
+@@ -50,6 +55,13 @@ class WriteElement : public OpElement<T> {
+ public:
+   using OpElement<T>::OpElement;
+   TupleBody body_;
++  // Design change A (SILO_EARLY_LOCK_HOT): true iff this transaction already
++  // holds the row's write lock through an early-locked read of the same row
++  // (copied from ReadElement::early_locked_ when the write is added), so
++  // lockWriteSet() must not take it and unlockWriteSet() must not release
++  // it. Always false when SILO_EARLY_LOCK_HOT == 0; the member exists in
++  // every build to keep the element layout the same.
++  bool early_locked_ = false;
+ 
+   WriteElement(Storage s, std::string_view key, T* rcdptr, std::string_view val,
+                OpType op)
+diff --git a/cc/silo/include/transaction.hh b/cc/silo/include/transaction.hh
+index 021d6db..f3f700d 100644
+--- a/cc/silo/include/transaction.hh
++++ b/cc/silo/include/transaction.hh
+@@ -2,6 +2,7 @@
+ 
+ #include <iostream>
+ #include <set>
++#include <string>
+ #include <string_view>
+ #include <vector>
+ #include "../../../include/tx_executor_concept.hh"
+@@ -46,19 +47,30 @@ public:
+   std::deque<RetiredRecord> gc_records_;
+   std::unordered_map<void*, uint64_t> node_map_;
+ #if SILO_EARLY_LOCK_HOT
++  /// One row whose write lock was taken by read_early_lock_tuple().
++  struct EarlyLock {
++    Storage storage_;
++    std::string key_;
++    Tuple* tuple_;
++  };
++
+   /**
+    * Design change A (SILO_EARLY_LOCK_HOT): the rows whose write lock this
+-   * transaction took in read_early_lock() and still holds.
++   * transaction took in read_early_lock_tuple() and still holds.
++   *
++   * This list is what releases those locks. A row is in it exactly while
++   * this transaction holds the row's lock through the early path: it enters
++   * in read_early_lock_tuple() right after the lock is taken, and it leaves
++   * in releaseEarlyLocks() (abort, reconnoiter_end) or in writePhase()
++   * (commit), the only places that give such a lock up.
+    *
+-   * This list is the only record of those locks. A row is in it exactly
+-   * while this transaction holds the row's lock through the early path:
+-   * it enters in read_early_lock() right after the lock is taken, and it
+-   * leaves in releaseEarlyLocks() (abort) or in writePhase() (commit), the
+-   * only two places that give such a lock up. lockWriteSet() and both
+-   * unlockWriteSet() overloads skip the rows listed here, so a lock is
++   * Whether one given row is early-locked is not looked up here: the row's
++   * read set entry, and its write set entry if it has one, carry
++   * `early_locked_ == true`. lockWriteSet() and both unlockWriteSet()
++   * overloads skip the write set entries marked that way, so a lock is
+    * never taken twice by its owner and never released twice.
+    */
+-  std::vector<Tuple*> early_locks_;
++  std::vector<EarlyLock> early_locks_;
+ #endif
+ 
+   std::vector<LogRecord> log_set_;
+@@ -147,42 +159,56 @@ public:
+   /**
+    * @brief Transaction read function.
+    * @param [in] key The key of key-value
++   * @param [in] intent What the transaction does with the row next.
++   *
++   * With SILO_EARLY_LOCK_HOT == 0, `intent` is ignored.
++   *
++   * With SILO_EARLY_LOCK_HOT == 1 (design change A), a `ForUpdate` read
++   * that is the transaction's first access to the row, outside of
++   * reconnaissance, takes the row's write lock before reading it if the
++   * row's contention temperature is at or above the threshold (see
++   * read_early_lock_tuple()). Whether a row is hot is decided from the row
++   * alone: neither the key nor the table is looked at. Every other read,
++   * and every read of a row the transaction has already read or written,
++   * is the plain optimistic read.
+    */
+-  Status read(Storage s, std::string_view key, TupleBody** body);
++  Status read(Storage s, std::string_view key, TupleBody** body,
++              ReadIntent intent = ReadIntent::ReadOnly);
+ 
+   Status read_internal(Storage s, std::string_view key, Tuple* tuple);
+ 
+ #if SILO_EARLY_LOCK_HOT
+   /**
+-   * @brief Transaction read that takes the row's write lock first
+-   * (design change A, SILO_EARLY_LOCK_HOT).
++   * @brief The early-lock path of read(): locks `tuple` (tidword_.lock = 1),
++   * then reads it (design change A, SILO_EARLY_LOCK_HOT).
+    *
+-   * Like read(), but when this is the transaction's first access to the
+-   * row, it locks the row (tidword_.lock = 1) before reading the value, and
+-   * keeps that lock until the transaction commits or aborts. The row is
+-   * looked up through the index exactly as in read().
++   * `tuple` is the row that the index holds for `(s, key)`, and the
++   * transaction has neither read nor written it yet; read() checks both
++   * before it calls this. On Status::OK the lock is held, it is listed in
++   * early_locks_, the read set has a new entry with early_locked_ == true,
++   * and `*body` points to that entry's copy of the value. The lock is kept
++   * until the transaction commits or aborts.
+    *
+    * It never waits when NO_WAIT_LOCKING_IN_VALIDATION is set: if the row is
+-   * locked by another transaction, is absent, or the benchmark is quitting,
+-   * it sets status_ to aborted and returns a non-OK status without holding
+-   * the lock. With NO_WAIT_LOCKING_IN_VALIDATION == 0 it spins until the
+-   * lock is free.
+-   *
+-   * If the transaction has already read or written the row, this is not a
+-   * first access: it behaves exactly as read() and takes no lock.
++   * locked by another transaction, it sets status_ to aborted and returns a
++   * non-OK status without holding the lock. With
++   * NO_WAIT_LOCKING_IN_VALIDATION == 0 it spins until the lock is free.
++   * In both modes it gives up the same way when the row is absent (deleted,
++   * or an uncommitted INSERT) or when the benchmark is quitting.
+    *
+    * The caller must end the transaction with commit() == true or abort();
+    * abort() is what releases the lock on every failure path.
+    *
+-   * Deadlock: an early lock is held for the whole transaction, and read()
+-   * spins while a row is locked. Two transactions that each hold an early
+-   * lock and then read() the row the other one locked would wait for each
+-   * other until quit_. The hot/cold YCSB workload cannot do that, because a
+-   * transaction touches exactly one hot row and cold rows are locked only
+-   * inside commit(); a workload with several early-locked rows per
+-   * transaction needs its own argument.
++   * Deadlock: an early lock is held for the rest of the transaction, a
++   * transaction can hold several of them, and read_internal() spins while a
++   * row is locked. Two transactions that each hold an early lock and then
++   * read the row the other one locked wait for each other until quit_; so
++   * do two transactions that wait for each other's early lock when
++   * NO_WAIT_LOCKING_IN_VALIDATION == 0. Nothing in this function prevents
++   * that.
+    */
+-  Status read_early_lock(Storage s, std::string_view key, TupleBody** body);
++  Status read_early_lock_tuple(Storage s, std::string_view key, Tuple* tuple,
++                               TupleBody** body);
+ #endif
+ 
+   Status scan(Storage s, std::string_view left_key, bool l_exclusive,
+@@ -228,9 +254,10 @@ public:
+    * Checks every row read so far: if the row's version (epoch or tid) is no
+    * longer the one that was read, it sets status_ to aborted and returns
+    * false. A row that is merely locked by another transaction does not fail
+-   * the check, and a row this transaction locked through read_early_lock()
+-   * is skipped. It takes no lock and changes nothing else; the caller must
+-   * end the transaction with abort() when it returns false.
++   * the check, and a row this transaction locked through
++   * read_early_lock_tuple() is skipped. It takes no lock and changes nothing
++   * else; the caller must end the transaction with abort() when it returns
++   * false.
+    *
+    * This is an extra check during the read phase. The commit-time
+    * validationPhase() is unchanged and still decides whether the
+@@ -296,15 +323,6 @@ private:
+ #endif
+ 
+ #if SILO_EARLY_LOCK_HOT
+-  /// True iff this transaction holds the lock of `tuple` through
+-  /// read_early_lock() (see early_locks_).
+-  bool holdsEarlyLock(const Tuple* tuple) const {
+-    for (const Tuple* locked : early_locks_) {
+-      if (locked == tuple) return true;
+-    }
+-    return false;
+-  }
+-
+   /// Releases every lock listed in early_locks_ and empties the list.
+   void releaseEarlyLocks();
+ #endif
+diff --git a/cc/silo/include/tuple.hh b/cc/silo/include/tuple.hh
+index 4ab8c2c..cd22c11 100644
+--- a/cc/silo/include/tuple.hh
++++ b/cc/silo/include/tuple.hh
+@@ -4,6 +4,7 @@
+ #include <string.h>
+ 
+ #include <atomic>
++#include <cstddef>
+ #include <cstdint>
+ 
+ #include "../../../include/cache_line_size.hh"
+@@ -30,9 +31,35 @@ struct Tidword {
+   bool operator<(const Tidword& right) const { return this->obj_ < right.obj_; }
+ };
+ 
++/**
++ * Per-row contention temperature (design change A, SILO_EARLY_LOCK_HOT):
++ * `temp` counts the conflicts seen on the row, and `epoch` is the global
++ * epoch of the last count. Reading it in a later epoch halves `temp` once
++ * per elapsed epoch (see transaction.cc).
++ *
++ * It is deliberately not cache-line aligned: it shares the line of the
++ * row's TID word, which every access to the row loads anyway.
++ */
++struct Epotemp {
++  union {
++    uint64_t obj_;
++    struct {
++      uint32_t temp;
++      uint32_t epoch;
++    };
++  };
++
++  Epotemp() : obj_(0) {}
++};
++
++static_assert(sizeof(Epotemp) == sizeof(uint64_t));
++
+ class Tuple {
+ public:
+   alignas(CACHE_LINE_SIZE) Tidword tidword_;
++  // Present in every build, so that the row layout does not depend on
++  // SILO_EARLY_LOCK_HOT. Only read and written when SILO_EARLY_LOCK_HOT == 1.
++  Epotemp epotemp_;
+   TupleBody body_;
+ #if CCBENCH_TRACE
+   // Version of the row for the execution trace (silo_trace_v2.hh): the
+@@ -53,6 +80,8 @@ public:
+     tidword_.latest = true;
+     tidword_.absent = false;
+     tidword_.lock = false;
++    epotemp_.temp = 0;
++    epotemp_.epoch = 1;
+     body_ = std::move(body);
+ #if CCBENCH_TRACE
+     trace_writer_id_ = 0;
+@@ -63,6 +92,8 @@ public:
+   void init(TupleBody&& body) {
+     tidword_.absent = true;
+     tidword_.lock = true;
++    epotemp_.temp = 0;
++    epotemp_.epoch = 0;
+     body_ = std::move(body);
+ #if CCBENCH_TRACE
+     trace_writer_id_ = 0;
+@@ -70,3 +101,6 @@ public:
+ #endif
+   }
+ };
++
++// The temperature sits right behind the TID word, on the same cache line.
++static_assert(offsetof(Tuple, epotemp_) == sizeof(Tidword));
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index f013598..136dcad 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -14,6 +14,64 @@ extern void displayDB();
+ extern void siloLeaderWork(uint64_t& epoch_timer_start,
+                            uint64_t& epoch_timer_stop);
+ 
++#if SILO_EARLY_LOCK_HOT
++namespace {
++
++/// Upper bound of a row's contention temperature.
++constexpr std::uint32_t kTempMax = 20;
++/// A ForUpdate read locks the row first when its effective temperature has
++/// reached this many conflicts per epoch.
++constexpr std::uint32_t kHotTempThreshold = 4;
++/// bumpTupleTemperature() gives up after this many failed CAS attempts.
++constexpr int kTempBumpMaxAttempts = 4;
++
++/// `ep.temp` as seen in epoch `cur_epoch`: halved once per epoch that has
++/// passed since `ep.epoch`.
++std::uint32_t decayedTemperature(const Epotemp ep, std::uint64_t cur_epoch) {
++  if (cur_epoch > ep.epoch) {
++    const std::uint64_t shift =
++        std::min<std::uint64_t>(31, cur_epoch - ep.epoch);
++    return ep.temp >> shift;
++  }
++  return ep.temp;
++}
++
++/// The contention temperature of `tuple` in epoch `cur_epoch`.
++std::uint32_t effectiveTemperature(const Tuple* tuple,
++                                   std::uint64_t cur_epoch) {
++  Epotemp ep;
++  ep.obj_ = __atomic_load_n(&tuple->epotemp_.obj_, __ATOMIC_ACQUIRE);
++  return decayedTemperature(ep, cur_epoch);
++}
++
++/// Counts one conflict on `tuple`: its temperature becomes the decayed
++/// temperature plus one (at most kTempMax), stamped with the current epoch.
++/// The count is dropped if the CAS keeps failing, so that contention on the
++/// temperature word itself never makes a transaction spin.
++///
++/// A row that is already at kTempMax in the current epoch is left alone: the
++/// word would not change, and the row's TID word is on the same cache line.
++/// Even a compare-and-swap that stores the value already there takes that
++/// line exclusively, away from the transaction that holds the row's lock,
++/// and a hot row gets one such call per conflicting transaction.
++void bumpTupleTemperature(Tuple* tuple) {
++  const std::uint64_t cur_epoch = atomicLoadGE();
++  Epotemp old;
++  old.obj_ = loadAcquire(tuple->epotemp_.obj_);
++  for (int attempt = 0; attempt < kTempBumpMaxAttempts; ++attempt) {
++    Epotemp desired;
++    desired.temp = std::min<std::uint32_t>(
++        kTempMax, decayedTemperature(old, cur_epoch) + 1U);
++    desired.epoch = static_cast<std::uint32_t>(cur_epoch);
++    if (desired.obj_ == old.obj_) return;
++    // A failed CAS reloads `old`.
++    if (compareExchange(tuple->epotemp_.obj_, old.obj_, desired.obj_)) return;
++  }
++}
++
++} // namespace
++#endif // SILO_EARLY_LOCK_HOT
++
+ void TxExecutor::gc_records() {
+   const auto r_epoch = __atomic_load_n(&ReclamationEpoch, __ATOMIC_ACQUIRE);
+ 
+@@ -186,6 +244,14 @@ Status TxExecutor::delete_record(Storage s, std::string_view key) {
+   tidw.obj_ = loadAcquire(tuple->tidword_.obj_);
+   if (tidw.absent) { return Status::WARN_NOT_FOUND; }
+   write_set_.emplace_back(s, key, tuple, OpType::DELETE);
++#if SILO_EARLY_LOCK_HOT
++  // The row may have been early-locked by a read of this transaction: the
++  // new write set entry must say so, like the one update() adds.
++  if (!early_locks_.empty()) {
++    const ReadElement<Tuple>* const re = searchReadSet(s, key);
++    write_set_.back().early_locked_ = re != nullptr && re->early_locked_;
++  }
++#endif
+ 
+ #if ADD_ANALYSIS
+   result_->local_write_latency_ += rdtscp() - start;
+@@ -200,9 +266,9 @@ void TxExecutor::lockWriteSet() {
+       : for (auto itr = write_set_.begin(); itr != write_set_.end(); ++itr) {
+     if (itr->op_ == OpType::INSERT) continue;
+ #if SILO_EARLY_LOCK_HOT
+-    if (holdsEarlyLock((*itr).rcdptr_)) {
+-      // This transaction locked the row in read_early_lock(): locking it
+-      // again would conflict with itself. Nobody else can change the TID
++    if (itr->early_locked_) {
++      // This transaction locked the row in read_early_lock_tuple(): locking
++      // it again would conflict with itself. Nobody else can change the TID
+       // word while the lock is held, so the current word without its lock
+       // bit is the value the compareExchange below would have seen.
+       expected.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
+@@ -210,6 +276,9 @@ void TxExecutor::lockWriteSet() {
+       max_wset_ = std::max(max_wset_, expected);
+       continue;
+     }
++    // The row's temperature counts a lock conflict once per row, not once
++    // per spin of the loop below.
++    bool temp_bumped = false;
+ #endif
+     expected.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
+     for (;;) {
+@@ -219,6 +288,12 @@ void TxExecutor::lockWriteSet() {
+         return;
+       }
+       if (expected.lock) {
++#if SILO_EARLY_LOCK_HOT
++        if (!temp_bumped) {
++          bumpTupleTemperature((*itr).rcdptr_);
++          temp_bumped = true;
++        }
++#endif
+ #if NO_WAIT_LOCKING_IN_VALIDATION
+         this->status_ = TransactionStatus::aborted;
+         if (itr != write_set_.begin()) unlockWriteSet(itr);
+@@ -247,7 +322,8 @@ void TxExecutor::lockWriteSet() {
+   }
+ }
+ 
+-Status TxExecutor::read(Storage s, std::string_view key, TupleBody** body) {
++Status TxExecutor::read(Storage s, std::string_view key, TupleBody** body,
++                        [[maybe_unused]] ReadIntent intent) {
+ #if ADD_ANALYSIS
+   std::uint64_t start = rdtscp();
+ #endif
+@@ -285,9 +361,21 @@ Status TxExecutor::read(Storage s, std::string_view key, TupleBody** body) {
+ #endif
+   if (tuple == nullptr) return Status::WARN_NOT_FOUND;
+ 
+-  stat = read_internal(s, key, tuple);
+-  if (stat != Status::OK) { return stat; }
+-  *body = &(read_set_.back().body_);
++#if SILO_EARLY_LOCK_HOT
++  // Design change A: the first access to a row that is about to be updated
++  // and is hot right now takes the write lock before reading. The row found
++  // above is handed over, so the index is searched once either way.
++  if (intent == ReadIntent::ForUpdate && !reconnoitering_ &&
++      effectiveTemperature(tuple, atomicLoadGE()) >= kHotTempThreshold) {
++    stat = read_early_lock_tuple(s, key, tuple, body);
++    if (stat != Status::OK) { return stat; }
++  } else
++#endif
++  {
++    stat = read_internal(s, key, tuple);
++    if (stat != Status::OK) { return stat; }
++    *body = &(read_set_.back().body_);
++  }
+ 
+ FINISH_READ:
+ #if ADD_ANALYSIS
+@@ -372,25 +460,12 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+ }
+ 
+ #if SILO_EARLY_LOCK_HOT
+-Status TxExecutor::read_early_lock(Storage s, std::string_view key,
+-                                   TupleBody** body) {
+-  // Not the first access to the row: nothing to lock, plain read().
+-  if (searchWriteSet(s, key) || searchReadSet(s, key)) {
+-    return read(s, key, body);
+-  }
+-
+-#if ADD_ANALYSIS
+-  std::uint64_t start = rdtscp();
+-#endif
+-
+-  // The same index lookup as read(): the row is not found any other way.
+-  Tuple* tuple = Masstrees[get_storage(s)].get_value(key);
+-#if ADD_ANALYSIS
+-  ++result_->local_tree_traversal_;
+-#endif
+-  if (tuple == nullptr) return Status::WARN_NOT_FOUND;
+-
++Status TxExecutor::read_early_lock_tuple(Storage s, std::string_view key,
++                                         Tuple* tuple, TupleBody** body) {
+   Tidword expected, desired;
++  // The row's temperature counts a lock conflict once per call, not once
++  // per spin of the loop below.
++  bool temp_bumped = false;
+   expected.obj_ = loadAcquire(tuple->tidword_.obj_);
+   for (;;) {
+     if (loadAcquire(quit_)) {
+@@ -403,6 +478,10 @@ Status TxExecutor::read_early_lock(Storage s, std::string_view key,
+       return Status::ERROR_CONCURRENT_WRITE_OR_DELETE;
+     }
+     if (expected.lock) {
++      if (!temp_bumped) {
++        bumpTupleTemperature(tuple);
++        temp_bumped = true;
++      }
+ #if NO_WAIT_LOCKING_IN_VALIDATION
+       status_ = TransactionStatus::aborted;
+       return Status::ERROR_LOCK_FAILED;
+@@ -419,7 +498,7 @@ Status TxExecutor::read_early_lock(Storage s, std::string_view key,
+   }
+   // Every path above returned without the lock. From here the lock is held
+   // and recorded, so abort() or writePhase() releases it.
+-  early_locks_.push_back(tuple);
++  early_locks_.push_back({s, std::string(key), tuple});
+ 
+   // No writer can change the row while it is locked, so a single copy is a
+   // consistent read of the version `expected` (the TID word before the lock
+@@ -429,6 +508,7 @@ Status TxExecutor::read_early_lock(Storage s, std::string_view key,
+       s, key, tuple,
+       TupleBody(key, tuple->body_.get_val(), tuple->body_.get_val_align()),
+       expected);
++  read_set_.back().early_locked_ = true;
+ #if CCBENCH_TRACE
+   // The row is locked by this transaction: its trace version is stable.
+   if (trace_ != nullptr) {
+@@ -441,20 +521,17 @@ Status TxExecutor::read_early_lock(Storage s, std::string_view key,
+   sleepTics(SLEEP_READ_PHASE);
+ #endif
+ 
+-#if ADD_ANALYSIS
+-  result_->local_read_latency_ += rdtscp() - start;
+-#endif
+   return Status::OK;
+ }
+ 
+ void TxExecutor::releaseEarlyLocks() {
+   Tidword expected, desired;
+ 
+-  for (Tuple* tuple : early_locks_) {
+-    expected.obj_ = loadAcquire(tuple->tidword_.obj_);
++  for (const EarlyLock& early : early_locks_) {
++    expected.obj_ = loadAcquire(early.tuple_->tidword_.obj_);
+     desired = expected;
+     desired.lock = 0;
+-    storeRelease(tuple->tidword_.obj_, desired.obj_);
++    storeRelease(early.tuple_->tidword_.obj_, desired.obj_);
+   }
+   early_locks_.clear();
+ }
+@@ -466,12 +543,15 @@ bool TxExecutor::earlyValidation() {
+   for (auto& re : read_set_) {
+ #if SILO_EARLY_LOCK_HOT
+     // A row this transaction locked itself cannot have changed.
+-    if (holdsEarlyLock(re.rcdptr_)) continue;
++    if (re.early_locked_) continue;
+ #endif
+     check.obj_ = loadAcquire(re.rcdptr_->tidword_.obj_);
+     // Only a changed version fails; the lock bit is deliberately ignored.
+     if (re.get_tidword().epoch != check.epoch ||
+         re.get_tidword().tid != check.tid) {
++#if SILO_EARLY_LOCK_HOT
++      bumpTupleTemperature(re.rcdptr_);
++#endif
+       this->status_ = TransactionStatus::aborted;
+       return false;
+     }
+@@ -562,7 +642,7 @@ void TxExecutor::unlockWriteSet() {
+     if ((*itr).op_ == OpType::INSERT) continue;
+ #if SILO_EARLY_LOCK_HOT
+     // Not taken by lockWriteSet(): it stays held until abort().
+-    if (holdsEarlyLock((*itr).rcdptr_)) continue;
++    if (itr->early_locked_) continue;
+ #endif
+     expected.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
+     desired = expected;
+@@ -579,7 +659,7 @@ void TxExecutor::unlockWriteSet(
+     if ((*itr).op_ == OpType::INSERT) continue;
+ #if SILO_EARLY_LOCK_HOT
+     // Not taken by lockWriteSet(): it stays held until abort().
+-    if (holdsEarlyLock((*itr).rcdptr_)) continue;
++    if (itr->early_locked_) continue;
+ #endif
+     expected.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
+     desired = expected;
+@@ -612,6 +692,9 @@ bool TxExecutor::validationPhase() { // Validation Phase
+         (*itr).get_tidword().tid != check.tid) {
+ #if ADD_ANALYSIS
+       result_->local_vali_latency_ += rdtscp() - start;
++#endif
++#if SILO_EARLY_LOCK_HOT
++      bumpTupleTemperature((*itr).rcdptr_);
+ #endif
+       this->status_ = TransactionStatus::aborted;
+       unlockWriteSet();
+@@ -621,15 +704,18 @@ bool TxExecutor::validationPhase() { // Validation Phase
+     // if (!check.latest) return false;
+ 
+     // 3
+-    if (check.lock && !searchWriteSet((*itr).storage_, (*itr).key_)
++    if (check.lock
+ #if SILO_EARLY_LOCK_HOT
+-        // An early lock on a row that was read but not written is this
++        // An early lock, on a row that was written or not, is this
+         // transaction's own lock, not a concurrent writer.
+-        && !holdsEarlyLock((*itr).rcdptr_)
++        && !(*itr).early_locked_
+ #endif
+-    ) {
++        && !searchWriteSet((*itr).storage_, (*itr).key_)) {
+ #if ADD_ANALYSIS
+       result_->local_vali_latency_ += rdtscp() - start;
++#endif
++#if SILO_EARLY_LOCK_HOT
++      bumpTupleTemperature((*itr).rcdptr_);
+ #endif
+       this->status_ = TransactionStatus::aborted;
+       unlockWriteSet();
+@@ -727,6 +813,11 @@ Status TxExecutor::update(Storage s, std::string_view key, TupleBody&& body) {
+   }
+ 
+   write_set_.emplace_back(s, key, tuple, std::move(body), OpType::UPDATE);
++#if SILO_EARLY_LOCK_HOT
++  // The lock of an early-locked row is already held: lockWriteSet() and
++  // unlockWriteSet() tell that from the write set entry alone.
++  write_set_.back().early_locked_ = re != nullptr && re->early_locked_;
++#endif
+ 
+ FINISH_WRITE:
+ 
+@@ -787,11 +878,23 @@ void TxExecutor::writePhase() {
+   // another transaction may lock it right after that store. A row that was
+   // locked but not written is unlocked now, with its TID unchanged.
+   if (!early_locks_.empty()) {
+-    std::erase_if(early_locks_, [this](const Tuple* tuple) {
+-      for (const auto& we : write_set_) {
+-        if (we.rcdptr_ == tuple) return true;
++    // validationPhase() sorted write_set_ by (storage, key), and each key
++    // is in it at most once.
++    const auto write_precedes = [](const WriteElement<Tuple>& we,
++                                   const EarlyLock& early) {
++      if (we.storage_ != early.storage_) return we.storage_ < early.storage_;
++      return we.key_ < early.key_;
++    };
++    assert(std::is_sorted(write_set_.begin(), write_set_.end()));
++    std::erase_if(early_locks_, [&](const EarlyLock& early) {
++      const auto we = std::lower_bound(write_set_.begin(), write_set_.end(),
++                                       early, write_precedes);
++      if (we == write_set_.end() || we->storage_ != early.storage_ ||
++          we->key_ != early.key_) {
++        return false;
+       }
+-      return false;
++      assert(we->rcdptr_ == early.tuple_ && we->early_locked_);
++      return true;
+     });
+     releaseEarlyLocks();
+   }
+diff --git a/include/bomb.hh b/include/bomb.hh
+index d646795..2d6ea9e 100644
+--- a/include/bomb.hh
++++ b/include/bomb.hh
+@@ -14,6 +14,7 @@
+ #include "random.hh"
+ #include "result.hh"
+ #include "tuple_body.hh"
++#include "tx_executor_concept.hh"
+ #include "util.hh"
+ #include "workload.hh"
+ #include "zipf.hh"
+@@ -667,7 +668,9 @@ public:
+       MaterialCostMaster::CreateKey(query.args.f_id, m_id, key.ptr());
+       TupleBody* body;
+       // tx.read leaves *body untouched unless it returns Status::OK.
+-      Status stat = tx.read(Storage::MaterialCostMaster, key.view(), &body);
++      // Followed by the update of the same row below: ForUpdate.
++      Status stat = read_with_intent(tx, Storage::MaterialCostMaster,
++                                     key.view(), &body, ReadIntent::ForUpdate);
+       if (stat != Status::OK || tx.status_ == TransactionStatus::aborted)
+         return;
+       MaterialCostMaster& old = body->get_value().cast_to<MaterialCostMaster>();
+@@ -861,7 +864,9 @@ public:
+     im.im_product_id = product_id;
+     im.im_quantity = quantity;
+ 
+-    Status stat = tx.read(Storage::ItemManufacturingMaster, key.view(), &body);
++    // An existing row is updated right below: ForUpdate.
++    Status stat = read_with_intent(tx, Storage::ItemManufacturingMaster,
++                                   key.view(), &body, ReadIntent::ForUpdate);
+     if (FLAGS_bomb_interactive_ms) sleepMicroSec(FLAGS_bomb_interactive_ms);
+     if (tx.status_ == TransactionStatus::aborted) return stat;
+     if (stat == Status::WARN_NOT_FOUND) {
+diff --git a/include/tpcc/tpcc_tx_delivery.hh b/include/tpcc/tpcc_tx_delivery.hh
+index bee855b..8a42992 100644
+--- a/include/tpcc/tpcc_tx_delivery.hh
++++ b/include/tpcc/tpcc_tx_delivery.hh
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "../tuple_body.hh"
++#include "../tx_executor_concept.hh"
+ 
+ #include "tpcc_query.hh"
+ #include "tpcc_tables.hh"
+@@ -89,7 +90,9 @@ bool update_order_and_get_c_id(TxExecutor& tx, uint16_t w_id, uint8_t d_id,
+   SimpleKey<8> o_key;
+   Order::CreateKey(w_id, d_id, o_id, o_key.ptr());
+   TupleBody* body;
+-  Status status = tx.read(Storage::Order, o_key.view(), &body);
++  // Followed by the update of the same row below: ForUpdate.
++  Status status = read_with_intent(tx, Storage::Order, o_key.view(), &body,
++                                   ReadIntent::ForUpdate);
+   if (tx.status_ == TransactionStatus::aborted) { return false; }
+   // tx.read leaves *body unchanged on WARN_NOT_FOUND; caller must check.
+   if (status != Status::OK) { return false; }
+@@ -171,7 +174,9 @@ bool update_customer_balance(TxExecutor& tx, uint16_t w_id, uint8_t d_id,
+   SimpleKey<8> c_key;
+   Customer::CreateKey(w_id, d_id, c_id, c_key.ptr());
+   TupleBody* body;
+-  Status status = tx.read(Storage::Customer, c_key.view(), &body);
++  // Followed by the update of the same row below: ForUpdate.
++  Status status = read_with_intent(tx, Storage::Customer, c_key.view(), &body,
++                                   ReadIntent::ForUpdate);
+   if (tx.status_ == TransactionStatus::aborted) { return false; }
+   if (status != Status::OK) { return false; }
+   Customer& cust = body->get_value().cast_to<Customer>();
+diff --git a/include/tpcc/tpcc_tx_neworder.hh b/include/tpcc/tpcc_tx_neworder.hh
+index 8573acd..8a1aef9 100644
+--- a/include/tpcc/tpcc_tx_neworder.hh
++++ b/include/tpcc/tpcc_tx_neworder.hh
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "../tuple_body.hh"
++#include "../tx_executor_concept.hh"
+ 
+ #include "tpcc_query.hh"
+ #include "tpcc_tables.hh"
+@@ -57,7 +58,9 @@ bool get_and_update_district(TxExecutor& tx, uint8_t d_id, uint16_t w_id,
+   SimpleKey<8> d_key;
+   District::CreateKey(w_id, d_id, d_key.ptr());
+   TupleBody* body;
+-  Status stat = tx.read(Storage::District, d_key.view(), &body);
++  // Followed by the update of the same row below: ForUpdate.
++  Status stat = read_with_intent(tx, Storage::District, d_key.view(), &body,
++                                 ReadIntent::ForUpdate);
+   if (FLAGS_tpcc_interactive_ms) sleepMs(FLAGS_tpcc_interactive_ms);
+   if (stat != Status::OK) { return false; }
+   HeapObject d_obj;
+@@ -197,7 +200,9 @@ bool get_and_update_stock(TxExecutor& tx, uint16_t ol_supply_w_id,
+   SimpleKey<8> s_key;
+   Stock::CreateKey(ol_supply_w_id, ol_i_id, s_key.ptr());
+   TupleBody* body;
+-  Status stat = tx.read(Storage::Stock, s_key.view(), &body);
++  // Followed by the update of the same row below: ForUpdate.
++  Status stat = read_with_intent(tx, Storage::Stock, s_key.view(), &body,
++                                 ReadIntent::ForUpdate);
+   if (FLAGS_tpcc_interactive_ms) sleepMs(FLAGS_tpcc_interactive_ms);
+   if (stat != Status::OK) { return false; }
+   const Stock& old_sto = body->get_value().cast_to<Stock>();
+diff --git a/include/tpcc/tpcc_tx_payment.hh b/include/tpcc/tpcc_tx_payment.hh
+index f232379..1a8a79c 100644
+--- a/include/tpcc/tpcc_tx_payment.hh
++++ b/include/tpcc/tpcc_tx_payment.hh
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "../tuple_body.hh"
++#include "../tx_executor_concept.hh"
+ 
+ #include "tpcc_query.hh"
+ #include "tpcc_tables.hh"
+@@ -22,7 +23,9 @@ bool get_and_update_warehouse(TxExecutor& tx, uint16_t w_id, double h_amount,
+   SimpleKey<8> w_key;
+   Warehouse::CreateKey(w_id, w_key.ptr());
+   TupleBody* body;
+-  Status stat = tx.read(Storage::Warehouse, w_key.view(), &body);
++  // Followed by the update of the same row below: ForUpdate.
++  Status stat = read_with_intent(tx, Storage::Warehouse, w_key.view(), &body,
++                                 ReadIntent::ForUpdate);
+   if (FLAGS_tpcc_interactive_ms) sleepMs(FLAGS_tpcc_interactive_ms);
+   if (stat != Status::OK) { return false; }
+   Warehouse& old_ware = body->get_value().cast_to<Warehouse>();
+@@ -59,7 +62,9 @@ bool get_and_update_district(TxExecutor& tx, uint8_t d_id, uint16_t w_id,
+   SimpleKey<8> d_key;
+   District::CreateKey(w_id, d_id, d_key.ptr());
+   TupleBody* body;
+-  Status stat = tx.read(Storage::District, d_key.view(), &body);
++  // Followed by the update of the same row below: ForUpdate.
++  Status stat = read_with_intent(tx, Storage::District, d_key.view(), &body,
++                                 ReadIntent::ForUpdate);
+   if (FLAGS_tpcc_interactive_ms) sleepMs(FLAGS_tpcc_interactive_ms);
+   if (stat != Status::OK) { return false; }
+   District& old_dist = body->get_value().cast_to<District>();
+@@ -162,7 +167,9 @@ bool get_and_update_customer(TxExecutor& tx, const SimpleKey<8>& c_key,
+                              uint32_t& c_id, uint8_t c_d_id, uint16_t c_w_id,
+                              uint8_t d_id, uint16_t w_id, double h_amount) {
+   TupleBody* body;
+-  Status stat = tx.read(Storage::Customer, c_key.view(), &body);
++  // Followed by the update of the same row below: ForUpdate.
++  Status stat = read_with_intent(tx, Storage::Customer, c_key.view(), &body,
++                                 ReadIntent::ForUpdate);
+   if (FLAGS_tpcc_interactive_ms) sleepMs(FLAGS_tpcc_interactive_ms);
+   if (stat != Status::OK) { return false; }
+   const Customer& old_cust = body->get_value().cast_to<Customer>();
+diff --git a/include/tx_executor_concept.hh b/include/tx_executor_concept.hh
+index 2dbefc0..e99da10 100644
+--- a/include/tx_executor_concept.hh
++++ b/include/tx_executor_concept.hh
+@@ -34,6 +34,10 @@
+  *    reconnoiter_*) are deliberately not constrained, so the same concept
+  *    applies cleanly across optimistic / pessimistic / deterministic
+  *    families.
++ *  - `read` may take an optional fourth `ReadIntent` argument (Silo does).
++ *    It is not part of the contract: workloads go through
++ *    `read_with_intent()` below, which drops the intent for a `TxExecutor`
++ *    that does not take it.
+  */
+ template <class T>
+ concept TxExecutorLike = requires(T t, Storage s, std::string_view k,
+@@ -50,3 +54,24 @@ concept TxExecutorLike = requires(T t, Storage s, std::string_view k,
+   { t.commit() } -> std::same_as<bool>;
+   { t.abort() } -> std::same_as<void>;
+ };
++
++/**
++ * @brief Point read that passes the workload's `ReadIntent` to the protocol.
++ *
++ * Calls `tx.read(s, key, body, intent)` if the protocol's `TxExecutor`
++ * accepts a `ReadIntent`, and the plain `tx.read(s, key, body)` otherwise,
++ * so the shared workload templates compile unchanged for every protocol.
++ * The returned `Status` must be checked exactly like that of `tx.read`.
++ */
++template <class Tx>
++[[nodiscard]] inline Status
++read_with_intent(Tx& tx, Storage s, std::string_view key, TupleBody** body,
++                 [[maybe_unused]] ReadIntent intent) {
++  if constexpr (requires {
++                  { tx.read(s, key, body, intent) } -> std::same_as<Status>;
++                }) {
++    return tx.read(s, key, body, intent);
++  } else {
++    return tx.read(s, key, body);
++  }
++}
+diff --git a/include/workload.hh b/include/workload.hh
+index 948fa0d..d222534 100644
+--- a/include/workload.hh
++++ b/include/workload.hh
+@@ -1,10 +1,23 @@
+ #pragma once
+ 
++#include <cstdint>
+ #include <map>
+ 
+ enum class Storage : std::uint32_t;
+ inline uint32_t get_storage(Storage s) { return static_cast<std::uint32_t>(s); }
+ 
++/**
++ * @brief What a transaction is about to do with the row of a point read.
++ *
++ * `ForUpdate` is a mechanical declaration by the workload: this read is
++ * immediately followed by an unconditional `tx.update()` of the same
++ * `(Storage, key)` (a read-modify-write). Every other point read is
++ * `ReadOnly`. It is only a hint: a protocol may ignore it, and it never
++ * changes what the read returns. Workloads pass it through
++ * `read_with_intent()` (tx_executor_concept.hh).
++ */
++enum class ReadIntent : std::uint8_t { ReadOnly = 0, ForUpdate = 1 };
++
+ enum class TxType : std::uint32_t;
+ inline uint32_t get_tx_type(TxType t) { return static_cast<std::uint32_t>(t); }
+ 
+diff --git a/include/ycsb.hh b/include/ycsb.hh
+index 05e503b..271f6b0 100644
+--- a/include/ycsb.hh
++++ b/include/ycsb.hh
+@@ -16,6 +16,7 @@
+ #include "result.hh"
+ #include "status.hh"
+ #include "tuple_body.hh"
++#include "tx_executor_concept.hh"
+ #include "util.hh"
+ #include "workload.hh"
+ #include "zipf.hh"
+@@ -626,19 +627,14 @@ public:
+       for (auto& pro : tx.pro_set_) {
+         YCSB::CreateKey(pro.key_, key[i].ptr());
+         TupleBody* body = nullptr;
+-#if defined(SILO_EARLY_LOCK_HOT) && SILO_EARLY_LOCK_HOT
+-        // Design change A (Silo only): the write to the hot row takes the
+-        // row's write lock when it first touches the row, i.e. at this
+-        // read. Reads of the hot row and every cold row operation keep the
+-        // plain read().
+-        Status stat =
+-            (pro.ope_ == Ope::READ_MODIFY_WRITE &&
+-             pro.key_ < FLAGS_ycsb_hot_num)
+-                ? tx.read_early_lock(Storage::YCSB, key[i].view(), &body)
+-                : tx.read(Storage::YCSB, key[i].view(), &body);
+-#else
+-        Status stat = tx.read(Storage::YCSB, key[i].view(), &body);
+-#endif
++        // The read of a READ_MODIFY_WRITE is always followed by the update
++        // of the same row below, so it is declared ForUpdate. Hot and cold
++        // rows are declared alike: what a protocol does with the intent
++        // must not depend on the key.
++        Status stat = read_with_intent(tx, Storage::YCSB, key[i].view(), &body,
++                                       pro.ope_ == Ope::READ_MODIFY_WRITE
++                                           ? ReadIntent::ForUpdate
++                                           : ReadIntent::ReadOnly);
+         if (tx.status_ == TransactionStatus::aborted || stat != Status::OK) {
+           aborted = true;
+           break;
+@@ -780,7 +776,10 @@ public:
+       parse_bigendian(key[i].view().data(), k);
+       if (pro.ope_ == Ope::READ) {
+         TupleBody* body;
+-        tx.read(Storage::YCSB, key[i].view(), &body);
++        // Status deliberately not checked here, as before: the row always
++        // exists, and every other failure sets tx.status_ (checked below).
++        (void) read_with_intent(tx, Storage::YCSB, key[i].view(), &body,
++                                ReadIntent::ReadOnly);
+         if (tx.status_ != TransactionStatus::aborted) {
+           // Touch the value so the read is not optimized away.
+           [[maybe_unused]] YCSB& t = body->get_value().cast_to<YCSB>();
+@@ -793,7 +792,10 @@ public:
+                   TupleBody(key[i].view(), std::move(obj[i])));
+       } else if (pro.ope_ == Ope::READ_MODIFY_WRITE) {
+         TupleBody* body;
+-        tx.read(Storage::YCSB, key[i].view(), &body);
++        // Followed by the update of the same row below: ForUpdate. Status
++        // deliberately not checked here, as before (see Ope::READ above).
++        (void) read_with_intent(tx, Storage::YCSB, key[i].view(), &body,
++                                ReadIntent::ForUpdate);
+         if (tx.status_ != TransactionStatus::aborted) {
+           YCSB& old_tuple = body->get_value().cast_to<YCSB>();
+           obj[i].template allocate<YCSB>();
+-- 
+2.34.1
+

@@ -1,0 +1,799 @@
+From 2a0ed9646fd0f448879f187b9a007ddfeebe4b61 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 21:07:19 +0900
+Subject: [PATCH 16/16] S2-4c: race-free payload copy, monotonic temp epoch,
+ scan D milestone, diag counters, 256-slot key-hash sketch, BoMB/TPC-C fixes
+
+---
+ cc/silo/bomb_silo.cc                      |   5 +
+ cc/silo/include/silo_baseline_features.hh |  60 ++++++---
+ cc/silo/include/transaction.hh            |  69 +++++++++-
+ cc/silo/tpcc_silo.cc                      |   5 +
+ cc/silo/transaction.cc                    | 155 +++++++++++++++++++---
+ cc/silo/ycsb_silo.cc                      |   5 +
+ include/bomb.hh                           |  14 +-
+ include/tpcc/tpcc_query.hh                |   4 +-
+ include/tpcc/tpcc_tx_neworder.hh          |   7 +-
+ include/tpcc/tpcc_tx_orderstatus.hh       |   9 +-
+ include/tpcc/tpcc_tx_payment.hh           |   3 +-
+ include/tpcc/tpcc_tx_stocklevel.hh        |  12 +-
+ 12 files changed, 294 insertions(+), 54 deletions(-)
+
+diff --git a/cc/silo/bomb_silo.cc b/cc/silo/bomb_silo.cc
+index b6a8f9e..900ad7d 100644
+--- a/cc/silo/bomb_silo.cc
++++ b/cc/silo/bomb_silo.cc
+@@ -37,6 +37,8 @@ int main(int argc, char* argv[]) try {
+ #endif
+ 
+   initResult(TotalThreadNum);
++  // Diagnostic counters (include/transaction.hh): one set per worker.
++  siloDiagStatsInit(TotalThreadNum);
+   // Baseline feature profile (include/silo_baseline_features.hh): one set of
+   // counters per worker; each worker only updates its own.
+   if (FLAGS_record_baseline_features) {
+@@ -73,6 +75,9 @@ int main(int argc, char* argv[]) try {
+       },
+       &BombWorkload<Tuple, void>::request_dispatcher);
+ 
++  // All workers have joined: report the diagnostic counters.
++  siloDisplayDiagStats();
++
+ #if CCBENCH_TRACE
+   // All workers have joined: dump the trace for
+   // checker/check_trace_multitable.
+diff --git a/cc/silo/include/silo_baseline_features.hh b/cc/silo/include/silo_baseline_features.hh
+index 1fc7ed5..2da6378 100644
+--- a/cc/silo/include/silo_baseline_features.hh
++++ b/cc/silo/include/silo_baseline_features.hh
+@@ -30,11 +30,11 @@
+ #include <iomanip>
+ #include <iostream>
+ #include <sstream>
++#include <string_view>
+ #include <utility>
+ #include <vector>
+ 
+ #include "common.hh"
+-#include "tuple.hh"
+ 
+ #include "../../../include/cache_line_size.hh"
+ 
+@@ -54,6 +54,31 @@ enum class SiloFeatAbortReason : std::uint8_t {
+   ABORT_VAL_LOCKED,
+ };
+ 
++/**
++ * @brief 64-bit hash of the logical row `(storage, key)`, never 0: 64-bit
++ * FNV-1a over the 4 bytes of `storage` and the bytes of `key`, then the
++ * SplitMix64 finalizer.
++ *
++ * The conflict sketch names a row by this hash and not by the address of
++ * its `Tuple`: an address is reused once a deleted row has been reclaimed,
++ * and an INSERT after a DELETE gives the same key a new address.
++ */
++inline std::uint64_t siloConflictKeyHash(std::uint32_t storage,
++                                         std::string_view key) {
++  std::uint64_t h = 0xcbf29ce484222325ULL;
++  const auto mix = [&h](unsigned char byte) {
++    h = (h ^ byte) * 0x100000001b3ULL;
++  };
++  for (unsigned shift = 0; shift < 32; shift += 8) {
++    mix(static_cast<unsigned char>(storage >> shift));
++  }
++  for (const char c : key) mix(static_cast<unsigned char>(c));
++  h = (h ^ (h >> 30)) * 0xbf58476d1ce4e5b9ULL;
++  h = (h ^ (h >> 27)) * 0x94d049bb133111ebULL;
++  h ^= h >> 31;
++  return h == 0 ? 1 : h;
++}
++
+ /**
+  * Counters of one worker thread. A worker only updates its own element of
+  * `SiloFeatureStats` while the benchmark runs; they are summed after every
+@@ -62,11 +87,12 @@ enum class SiloFeatAbortReason : std::uint8_t {
+  */
+ struct alignas(CACHE_LINE_SIZE) SiloThreadFeatureStats {
+   /// Size of the Space-Saving sketch of the rows that caused conflicts.
+-  static constexpr std::size_t kConflictSlots = 64;
++  static constexpr std::size_t kConflictSlots = 256;
+ 
+-  /// One counter of the sketch; `ptr_ == nullptr` marks a free slot.
++  /// One counter of the sketch, for the row whose siloConflictKeyHash() is
++  /// `key_hash_`; `key_hash_ == 0` marks a free slot.
+   struct ConflictSlot {
+-    const Tuple* ptr_ = nullptr;
++    std::uint64_t key_hash_ = 0;
+     std::uint64_t count_ = 0;
+   };
+ 
+@@ -123,28 +149,30 @@ struct alignas(CACHE_LINE_SIZE) SiloThreadFeatureStats {
+   std::array<ConflictSlot, kConflictSlots> conflict_slots_{};
+ 
+   /**
+-   * @brief Counts one conflict on row `ptr` (Space-Saving).
++   * @brief Counts one conflict on the row whose siloConflictKeyHash() is
++   * `key_hash` (Space-Saving).
+    *
+    * A row with a slot gets its count raised. A new row takes a free slot
+    * with count 1; without a free slot it replaces the row with the smallest
+    * count and continues from that count plus one. So a slot's count is
+-   * never below the row's true number of conflicts in this thread.
++   * never below the row's true number of conflicts in this thread. (Two
++   * rows with the same hash share a slot.)
+    */
+-  void recordConflict(const Tuple* ptr) {
++  void recordConflict(std::uint64_t key_hash) {
+     ++total_tuple_conflicts_;
+     ConflictSlot* min_slot = conflict_slots_.data();
+     for (ConflictSlot& slot : conflict_slots_) {
+-      if (slot.ptr_ == ptr) {
++      if (slot.key_hash_ == key_hash) {
+         ++slot.count_;
+         return;
+       }
+-      if (slot.ptr_ == nullptr) {
+-        slot = {ptr, 1};
++      if (slot.key_hash_ == 0) {
++        slot = {key_hash, 1};
+         return;
+       }
+       if (slot.count_ < min_slot->count_) min_slot = &slot;
+     }
+-    *min_slot = {ptr, min_slot->count_ + 1};
++    *min_slot = {key_hash, min_slot->count_ + 1};
+   }
+ };
+ 
+@@ -199,19 +227,19 @@ inline std::vector<std::uint64_t> mergedConflictCounts() {
+   std::vector<SiloThreadFeatureStats::ConflictSlot> slots;
+   for (const SiloThreadFeatureStats& stats : SiloFeatureStats) {
+     for (const auto& slot : stats.conflict_slots_) {
+-      if (slot.ptr_ != nullptr) slots.push_back(slot);
++      if (slot.key_hash_ != 0) slots.push_back(slot);
+     }
+   }
+   std::sort(slots.begin(), slots.end(), [](const auto& a, const auto& b) {
+-    return std::less<const Tuple*>()(a.ptr_, b.ptr_);
++    return a.key_hash_ < b.key_hash_;
+   });
+ 
+   std::vector<std::uint64_t> counts;
+-  const Tuple* last = nullptr;
++  std::uint64_t last = 0;
+   for (const auto& slot : slots) {
+-    if (counts.empty() || slot.ptr_ != last) {
++    if (counts.empty() || slot.key_hash_ != last) {
+       counts.push_back(slot.count_);
+-      last = slot.ptr_;
++      last = slot.key_hash_;
+     } else {
+       counts.back() += slot.count_;
+     }
+diff --git a/cc/silo/include/transaction.hh b/cc/silo/include/transaction.hh
+index f558dd3..aa12e45 100644
+--- a/cc/silo/include/transaction.hh
++++ b/cc/silo/include/transaction.hh
+@@ -35,6 +35,38 @@ enum class TransactionStatus : uint8_t {
+ 
+ class TxScanCallback;
+ 
++/**
++ * Diagnostic counters of one worker thread, added up from the `TxExecutor`
++ * of that thread when it is destroyed (see TxExecutor::~TxExecutor()).
++ * Every build has them; a counter of a design change that is compiled out
++ * stays 0.
++ */
++struct SiloThreadDiagStats {
++  std::uint64_t wait_timeout_aborts_ = 0;
++  std::uint64_t early_val_checks_ = 0;
++  std::uint64_t early_val_aborts_ = 0;
++};
++
++/// One element per worker thread, or empty in a binary that does not report
++/// the counters. Sized once by siloDiagStatsInit() before the workers start;
++/// a worker only writes its own element, when it exits.
++extern std::vector<SiloThreadDiagStats> SiloDiagStats;
++
++/// Allocates the diagnostic counters of `thread_num` workers. Call it before
++/// the workers start.
++void siloDiagStatsInit(std::size_t thread_num);
++
++/**
++ * @brief Prints the diagnostic counters summed over every worker, and the
++ * global epoch the run ended in, to stdout:
++ * `silo_wait_timeout_aborts`, `silo_early_val_checks`,
++ * `silo_early_val_aborts` and `silo_final_global_epoch`, each as
++ * `<name>:\t<uint64>`.
++ *
++ * Call it on the main thread after every worker has joined.
++ */
++void siloDisplayDiagStats();
++
+ class TxExecutor {
+ public:
+   struct RetiredRecord {
+@@ -84,6 +116,14 @@ public:
+    * aborted the attempt. A diagnostic counter: it only ever grows.
+    */
+   uint64_t wait_timeout_aborts_ = 0;
++  /**
++   * Design change D (SILO_EARLY_VALIDATION): how many times
++   * earlyValidation() ran, and how many of those runs failed and so aborted
++   * the attempt. Diagnostic counters: both stay 0 with
++   * SILO_EARLY_VALIDATION == 0.
++   */
++  std::uint64_t early_val_checks_ = 0;
++  std::uint64_t early_val_aborts_ = 0;
+   /**
+    * Design change C (SILO_LOCAL_BACKOFF): how many concurrency aborts this
+    * worker has had in a row, the `k` of the backoff in abort(). A commit and
+@@ -198,6 +238,21 @@ public:
+     }
+   }
+ 
++  /// Hands this worker's diagnostic counters to SiloDiagStats. The worker
++  /// thread destroys its executor before it exits, so the main thread sees
++  /// them once it has joined the workers.
++  ~TxExecutor() {
++    if (thid_ >= SiloDiagStats.size()) return;
++    SiloThreadDiagStats& diag = SiloDiagStats[thid_];
++    diag.wait_timeout_aborts_ += wait_timeout_aborts_;
++    diag.early_val_checks_ += early_val_checks_;
++    diag.early_val_aborts_ += early_val_aborts_;
++  }
++
++  // An executor is built in place and reports its counters exactly once.
++  TxExecutor(const TxExecutor&) = delete;
++  TxExecutor& operator=(const TxExecutor&) = delete;
++
+   /**
+    * @brief Ends the current attempt without committing: releases the early
+    * locks, retires the uncommitted INSERTs and clears the local read/write
+@@ -456,8 +511,9 @@ private:
+    * thing, so the check runs at the start of the operation that follows the
+    * one which brought the read set to the milestone. A transaction that
+    * commits right after its 4th (8th, ...) read therefore pays nothing
+-   * here: validationPhase() is about to do the same check. One scan can
+-   * step over several milestones; they are all consumed by one validation.
++   * here: validationPhase() is about to do the same check. scan() also
++   * calls it before each row it reads, so one long scan is validated at
++   * every milestone it passes and not only after it has returned.
+    * The milestone at least doubles with every validation, so the rows
+    * checked over a whole transaction stay linear in its read set.
+    *
+@@ -514,10 +570,11 @@ private:
+   }
+ 
+   /// Notes why the current attempt is aborting and counts one conflict on
+-  /// row `tuple`. Call it only while featRecording().
+-  void featConflict(SiloFeatAbortReason reason, const Tuple* tuple) {
++  /// the row `(s, key)`. Call it only while featRecording().
++  void featConflict(SiloFeatAbortReason reason, Storage s,
++                    std::string_view key) {
+     feat_abort_reason_ = reason;
+-    feat_stats_->recordConflict(tuple);
++    feat_stats_->recordConflict(siloConflictKeyHash(get_storage(s), key));
+   }
+ 
+   /// featConflict() for the row `re` of the read set, the first one
+@@ -534,7 +591,7 @@ private:
+         static_cast<double>(read_set_.size());
+     ++stats.val_fail_tuples_;
+     if (re.intent_ == ReadIntent::ReadOnly) ++stats.val_fail_readonly_tuples_;
+-    featConflict(reason, re.rcdptr_);
++    featConflict(reason, re.storage_, re.key_);
+   }
+ 
+   /// Adds the time since begin() to the first-attempt or the retry timing.
+diff --git a/cc/silo/tpcc_silo.cc b/cc/silo/tpcc_silo.cc
+index 43ca12e..7ca0d64 100644
+--- a/cc/silo/tpcc_silo.cc
++++ b/cc/silo/tpcc_silo.cc
+@@ -196,6 +196,8 @@ int main(int argc, char* argv[]) try {
+ #endif
+ 
+   initResult(TotalThreadNum);
++  // Diagnostic counters (include/transaction.hh): one set per worker.
++  siloDiagStatsInit(TotalThreadNum);
+   // Baseline feature profile (include/silo_baseline_features.hh): one set of
+   // counters per worker; each worker only updates its own.
+   if (FLAGS_record_baseline_features) {
+@@ -230,6 +232,9 @@ int main(int argc, char* argv[]) try {
+         if (thid == 0) trans.epoch_timer_start = rdtscp();
+       });
+ 
++  // All workers have joined: report the diagnostic counters.
++  siloDisplayDiagStats();
++
+ #if CCBENCH_TRACE
+   // All workers have joined: dump the trace and the TPC-C consistency
+   // numbers for checker/check_trace_multitable.
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index bee8c69..9c5c475 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -3,7 +3,12 @@
+ #if SILO_EARLY_LOCK_HOT
+ #include <cassert>
+ #endif
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <iostream>
+ #include <string>
++#include <vector>
+ 
+ #include "include/atomic_tool.hh"
+ #include "include/log.hh"
+@@ -14,6 +19,25 @@ extern void displayDB();
+ extern void siloLeaderWork(uint64_t& epoch_timer_start,
+                            uint64_t& epoch_timer_stop);
+ 
++std::vector<SiloThreadDiagStats> SiloDiagStats;
++
++void siloDiagStatsInit(std::size_t thread_num) {
++  SiloDiagStats = std::vector<SiloThreadDiagStats>(thread_num);
++}
++
++void siloDisplayDiagStats() {
++  SiloThreadDiagStats total;
++  for (const SiloThreadDiagStats& diag : SiloDiagStats) {
++    total.wait_timeout_aborts_ += diag.wait_timeout_aborts_;
++    total.early_val_checks_ += diag.early_val_checks_;
++    total.early_val_aborts_ += diag.early_val_aborts_;
++  }
++  std::cout << "silo_wait_timeout_aborts:\t" << total.wait_timeout_aborts_
++            << "\nsilo_early_val_checks:\t" << total.early_val_checks_
++            << "\nsilo_early_val_aborts:\t" << total.early_val_aborts_
++            << "\nsilo_final_global_epoch:\t" << atomicLoadGE() << std::endl;
++}
++
+ #if SILO_EARLY_LOCK_HOT
+ namespace {
+ 
+@@ -54,15 +78,20 @@ std::uint32_t effectiveTemperature(const Tuple* tuple,
+ /// Even a compare-and-swap that stores the value already there takes that
+ /// line exclusively, away from the transaction that holds the row's lock,
+ /// and a hot row gets one such call per conflicting transaction.
++///
++/// The epoch stamp of a row never goes back: a thread that loaded the global
++/// epoch, was delayed, and then finds a newer stamp on the row counts its
++/// conflict in that newer epoch.
+ void bumpTupleTemperature(Tuple* tuple) {
+-  const std::uint64_t cur_epoch = atomicLoadGE();
+   Epotemp old;
+   old.obj_ = loadAcquire(tuple->epotemp_.obj_);
+   for (int attempt = 0; attempt < kTempBumpMaxAttempts; ++attempt) {
++    const std::uint64_t eff_epoch =
++        std::max<std::uint64_t>(atomicLoadGE(), old.epoch);
+     Epotemp desired;
+     desired.temp = std::min<std::uint32_t>(
+-        kTempMax, decayedTemperature(old, cur_epoch) + 1U);
+-    desired.epoch = static_cast<std::uint32_t>(cur_epoch);
++        kTempMax, decayedTemperature(old, eff_epoch) + 1U);
++    desired.epoch = static_cast<std::uint32_t>(eff_epoch);
+     if (desired.obj_ == old.obj_) return;
+     // A failed CAS reloads `old`.
+     if (compareExchange(tuple->epotemp_.obj_, old.obj_, desired.obj_)) return;
+@@ -81,6 +110,71 @@ namespace {
+ constexpr std::uint64_t kCanonicalLockWaitLimitUs = 5000;
+ constexpr std::uint64_t kOutOfOrderLockWaitLimitUs = 50;
+ 
++// The value of a row in the database is read without the row's lock
++// (read_internal()) while a committing transaction may be overwriting it
++// (writePhase()). The reader throws such a copy away after it has checked
++// the TID word again, but the two accesses still overlap. So both sides
++// access the shared bytes with relaxed atomic loads and stores, which may
++// overlap, and never with memcpy(), which may not.
++//
++// Both functions split the shared buffer the same way, by its address:
++// single bytes up to the first 8-byte boundary, then 8-byte words, then
++// single bytes. A byte of a row is therefore always accessed with the same
++// width, by readers and writers alike.
++
++/// An 8-byte word that may alias an object of any type.
++using PayloadWord = std::uint64_t __attribute__((may_alias));
++
++/// How many leading bytes of `size` bytes at `shared` come before the first
++/// 8-byte boundary.
++std::size_t payloadHeadBytes(const unsigned char* shared, std::size_t size) {
++  const std::size_t head =
++      (alignof(std::uint64_t) -
++       reinterpret_cast<std::uintptr_t>(shared) % alignof(std::uint64_t)) %
++      alignof(std::uint64_t);
++  return std::min(head, size);
++}
++
++/// Copies the `size` bytes of a row's value at `shared_src` to the private
++/// buffer `private_dst`. A writer may be storing to them at the same time
++/// with storeSharedPayload(): the copy is then a mix of the two values, and
++/// the caller must find that out from the row's TID word.
++void loadSharedPayload(void* private_dst, const void* shared_src,
++                       std::size_t size) {
++  auto* dst = static_cast<unsigned char*>(private_dst);
++  const auto* src = static_cast<const unsigned char*>(shared_src);
++  std::size_t i = 0;
++  for (const std::size_t head = payloadHeadBytes(src, size); i < head; ++i) {
++    dst[i] = __atomic_load_n(&src[i], __ATOMIC_RELAXED);
++  }
++  for (; size - i >= sizeof(std::uint64_t); i += sizeof(std::uint64_t)) {
++    const std::uint64_t word = __atomic_load_n(
++        reinterpret_cast<const PayloadWord*>(&src[i]), __ATOMIC_RELAXED);
++    std::memcpy(&dst[i], &word, sizeof(word));
++  }
++  for (; i < size; ++i) dst[i] = __atomic_load_n(&src[i], __ATOMIC_RELAXED);
++}
++
++/// Copies the `size` bytes of the private buffer `private_src` over a row's
++/// value at `shared_dst`. The caller holds the row's lock; readers may be in
++/// loadSharedPayload() on the same bytes.
++void storeSharedPayload(void* shared_dst, const void* private_src,
++                        std::size_t size) {
++  auto* dst = static_cast<unsigned char*>(shared_dst);
++  const auto* src = static_cast<const unsigned char*>(private_src);
++  std::size_t i = 0;
++  for (const std::size_t head = payloadHeadBytes(dst, size); i < head; ++i) {
++    __atomic_store_n(&dst[i], src[i], __ATOMIC_RELAXED);
++  }
++  for (; size - i >= sizeof(std::uint64_t); i += sizeof(std::uint64_t)) {
++    std::uint64_t word = 0;
++    std::memcpy(&word, &src[i], sizeof(word));
++    __atomic_store_n(reinterpret_cast<PayloadWord*>(&dst[i]), word,
++                     __ATOMIC_RELAXED);
++  }
++  for (; i < size; ++i) __atomic_store_n(&dst[i], src[i], __ATOMIC_RELAXED);
++}
++
+ #if SILO_LOCAL_BACKOFF
+ /// Design change C (docs/stage2_protocol.md 2): after its k-th concurrency
+ /// abort in a row (k from 0) a worker waits a time drawn uniformly from
+@@ -455,7 +549,8 @@ void TxExecutor::lockWriteSet() {
+         if (itr != write_set_.begin()) unlockWriteSet(itr);
+         // After the unlock: the profile never lengthens a lock hold.
+         if (unlikely(featRecording())) {
+-          featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, itr->rcdptr_);
++          featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, itr->storage_,
++                       itr->key_);
+         }
+         return;
+ #elif NO_WAIT_OF_TICTOC
+@@ -471,7 +566,8 @@ void TxExecutor::lockWriteSet() {
+           this->status_ = TransactionStatus::aborted;
+           unlockWriteSet(itr);
+           if (unlikely(featRecording())) {
+-            featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, itr->rcdptr_);
++            featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, itr->storage_,
++                       itr->key_);
+           }
+           return;
+         }
+@@ -491,7 +587,8 @@ void TxExecutor::lockWriteSet() {
+       this->status_ = TransactionStatus::aborted;
+       // The lock was taken, but on a row another transaction deleted.
+       if (unlikely(featRecording())) {
+-        featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, itr->rcdptr_);
++        featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, itr->storage_,
++                       itr->key_);
+       }
+       return;
+     }
+@@ -577,7 +674,8 @@ FINISH_READ:
+ 
+ Status TxExecutor::read_internal(Storage s, std::string_view key,
+                                  Tuple* tuple) {
+-  TupleBody body;
++  // The private copy of the row's value; allocated by the first copy.
++  HeapObject obj;
+   Tidword expected, check;
+ #if CCBENCH_TRACE
+   std::uint64_t trace_writer_id = 0;
+@@ -620,7 +718,7 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+       if (expected.absent) {
+         status_ = TransactionStatus::aborted;
+         if (unlikely(featRecording())) {
+-          featConflict(SiloFeatAbortReason::ABORT_VAL_LOCKED, tuple);
++          featConflict(SiloFeatAbortReason::ABORT_VAL_LOCKED, s, key);
+         }
+         return Status::ERROR_CONCURRENT_WRITE_OR_DELETE;
+       }
+@@ -628,7 +726,7 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+       // Design change E: a reader never waits for a writer.
+       status_ = TransactionStatus::aborted;
+       if (unlikely(featRecording())) {
+-        featConflict(SiloFeatAbortReason::ABORT_VAL_LOCKED, tuple);
++        featConflict(SiloFeatAbortReason::ABORT_VAL_LOCKED, s, key);
+       }
+       return Status::ERROR_LOCK_FAILED;
+ #else
+@@ -642,7 +740,7 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+         ++wait_timeout_aborts_;
+         status_ = TransactionStatus::aborted;
+         if (unlikely(featRecording())) {
+-          featConflict(SiloFeatAbortReason::ABORT_VAL_LOCKED, tuple);
++          featConflict(SiloFeatAbortReason::ABORT_VAL_LOCKED, s, key);
+         }
+         return Status::ERROR_LOCK_FAILED;
+       }
+@@ -657,7 +755,12 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+     if (expected.absent) { return Status::WARN_NOT_FOUND; }
+ 
+     //(c) reads the data
+-    body = TupleBody(key, tuple->body_.get_val(), tuple->body_.get_val_align());
++    // A writer may be storing the value right now: see loadSharedPayload().
++    // The size and the alignment of a row's value never change.
++    if (obj.data() == nullptr) {
++      obj.allocate(tuple->body_.get_val_size(), tuple->body_.get_val_align());
++    }
++    loadSharedPayload(obj.data(), tuple->body_.get_val_ptr(), obj.size());
+ #if CCBENCH_TRACE
+     // The row's trace version is read like its value, between the two
+     // loads of the TID word: it is the version of the copied value exactly
+@@ -669,8 +772,8 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+ #endif
+ 
+     //(d) performs a memory fence
+-    // don't need.
+-    // order of load don't exchange.
++    // The relaxed loads of (c) are ordered before the load of (e).
++    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+ 
+     //(e) checks the TID word again
+     check.obj_ = loadAcquire(tuple->tidword_.obj_);
+@@ -680,7 +783,8 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+     ++result_->local_extra_reads_;
+ #endif
+   }
+-  read_set_.emplace_back(s, key, tuple, std::move(body), expected);
++  read_set_.emplace_back(s, key, tuple, TupleBody(key, std::move(obj)),
++                         expected);
+ #if CCBENCH_TRACE
+   if (trace_ != nullptr) traceRead(trace_writer_id, trace_version);
+ #endif
+@@ -712,7 +816,7 @@ Status TxExecutor::read_early_lock_tuple(Storage s, std::string_view key,
+     if (expected.absent) {
+       status_ = TransactionStatus::aborted;
+       if (unlikely(featRecording())) {
+-        featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, tuple);
++        featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, s, key);
+       }
+       return Status::ERROR_CONCURRENT_WRITE_OR_DELETE;
+     }
+@@ -724,7 +828,7 @@ Status TxExecutor::read_early_lock_tuple(Storage s, std::string_view key,
+ #if NO_WAIT_LOCKING_IN_VALIDATION
+       status_ = TransactionStatus::aborted;
+       if (unlikely(featRecording())) {
+-        featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, tuple);
++        featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, s, key);
+       }
+       return Status::ERROR_LOCK_FAILED;
+ #else
+@@ -734,7 +838,7 @@ Status TxExecutor::read_early_lock_tuple(Storage s, std::string_view key,
+         ++wait_timeout_aborts_;
+         status_ = TransactionStatus::aborted;
+         if (unlikely(featRecording())) {
+-          featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, tuple);
++          featConflict(SiloFeatAbortReason::ABORT_LOCK_FAIL, s, key);
+         }
+         return Status::ERROR_LOCK_FAILED;
+       }
+@@ -791,6 +895,7 @@ void TxExecutor::releaseEarlyLocks() {
+ 
+ #if SILO_EARLY_VALIDATION
+ bool TxExecutor::earlyValidation() {
++  ++early_val_checks_;
+   Tidword check;
+   for (auto& re : read_set_) {
+ #if SILO_EARLY_LOCK_HOT
+@@ -804,6 +909,7 @@ bool TxExecutor::earlyValidation() {
+ #if SILO_EARLY_LOCK_HOT
+       bumpTupleTemperature(re.rcdptr_);
+ #endif
++      ++early_val_aborts_;
+       this->status_ = TransactionStatus::aborted;
+       return false;
+     }
+@@ -816,6 +922,7 @@ bool TxExecutor::earlyValidation() {
+   for (const auto& [node_ptr, expected_ver] : node_map_) {
+     auto* node = static_cast<MasstreeWrapper<Tuple>::node_type*>(node_ptr);
+     if (node->full_version_value() != expected_ver) {
++      ++early_val_aborts_;
+       this->status_ = TransactionStatus::aborted;
+       return false;
+     }
+@@ -861,6 +968,14 @@ Status TxExecutor::scan(const Storage s, std::string_view left_key,
+     if (we) continue;
+     if (searchReadSet(s, itr->body_.get_key())) continue;
+ 
++#if SILO_EARLY_VALIDATION
++    // Design change D: a long scan passes its milestones here, row by row.
++    // `result` is still empty, as for every failed scan.
++    if (!checkEarlyValidationMilestone()) {
++      if (unlikely(feat_scan)) feat_in_scan_ = false;
++      return Status::ERROR_PREEMPTIVE_ABORT;
++    }
++#endif
+     Status stat = read_internal(s, itr->body_.get_key(), itr);
+     if (stat != Status::OK && stat != Status::WARN_NOT_FOUND) {
+       if (unlikely(feat_scan)) feat_in_scan_ = false;
+@@ -1202,8 +1317,10 @@ void TxExecutor::writePhase() {
+ #if CCBENCH_TRACE
+         if (trace_commit) traceCommittedWrite(*itr);
+ #endif
+-        memcpy((*itr).rcdptr_->body_.get_val_ptr(), (*itr).body_.get_val_ptr(),
+-               (*itr).body_.get_val_size());
++        // Readers may be copying the value: see storeSharedPayload().
++        storeSharedPayload((*itr).rcdptr_->body_.get_val_ptr(),
++                           (*itr).body_.get_val_ptr(),
++                           (*itr).body_.get_val_size());
+         storeRelease((*itr).rcdptr_->tidword_.obj_, maxtid.obj_);
+         break;
+       }
+diff --git a/cc/silo/ycsb_silo.cc b/cc/silo/ycsb_silo.cc
+index 5b5d549..9531e08 100644
+--- a/cc/silo/ycsb_silo.cc
++++ b/cc/silo/ycsb_silo.cc
+@@ -226,6 +226,8 @@ int main(int argc, char* argv[]) try {
+ #endif
+ 
+   initResult(TotalThreadNum);
++  // Diagnostic counters (include/transaction.hh): one set per worker.
++  siloDiagStatsInit(TotalThreadNum);
+   // Baseline feature profile (include/silo_baseline_features.hh): one set of
+   // counters per worker; each worker only updates its own.
+   if (FLAGS_record_baseline_features) {
+@@ -284,6 +286,9 @@ int main(int argc, char* argv[]) try {
+         if (thid == 0) trans.epoch_timer_start = rdtscp();
+       });
+ 
++  // All workers have joined: report the diagnostic counters.
++  siloDisplayDiagStats();
++
+   // All workers have joined: report the attempt timings.
+   if (FLAGS_ycsb_hot_workload && FLAGS_ycsb_record_attempt_timings) {
+     ycsbDisplayAttemptTimings(FLAGS_clocks_per_us);
+diff --git a/include/bomb.hh b/include/bomb.hh
+index 2d6ea9e..37c0fa4 100644
+--- a/include/bomb.hh
++++ b/include/bomb.hh
+@@ -1009,15 +1009,23 @@ public:
+                             std::make_pair(parent_id, new_id)) !=
+                   material_ids.end();
+     if (in_use) {
+-      // A status other than OK is handled like a failed delete below.
+-      (void) update_item_construction_master(tx, parent_id, new_id, 10.0);
++      Status stat =
++          update_item_construction_master(tx, parent_id, new_id, 10.0);
+       if (FLAGS_bomb_interactive_ms) sleepMicroSec(FLAGS_bomb_interactive_ms);
++      // The selection is not part of the read set, so the record may be gone
++      // by now. Committing would commit a transaction that wrote nothing:
++      // abort and let run() retry with a fresh selection.
++      if (stat != Status::OK) tx.status_ = TransactionStatus::aborted;
+       return;
+     }
+ 
+     Status stat = delete_item_construction_master(tx, parent_id, material_id);
+     if (FLAGS_bomb_interactive_ms) sleepMicroSec(FLAGS_bomb_interactive_ms);
+-    if (stat != Status::OK) return;
++    if (stat != Status::OK) {
++      // As above: a missed delete must not commit an empty transaction.
++      tx.status_ = TransactionStatus::aborted;
++      return;
++    }
+     stat = insert_item_construction_master(tx, parent_id, new_id, 10.0);
+     if (FLAGS_bomb_interactive_ms) sleepMicroSec(FLAGS_bomb_interactive_ms);
+     // The selection is not part of the read set, so another transaction may
+diff --git a/include/tpcc/tpcc_query.hh b/include/tpcc/tpcc_query.hh
+index 9844574..ac6155c 100644
+--- a/include/tpcc/tpcc_query.hh
++++ b/include/tpcc/tpcc_query.hh
+@@ -97,6 +97,9 @@ public:
+     rbk = random_int(1, 100);
+     ol_cnt = random_int(5, 15);
+ 
++    // True iff at least one item is supplied by another warehouse
++    // (O_ALL_LOCAL == 0): a later home item must not set it back.
++    remote = false;
+     for (unsigned int i = 0; i < ol_cnt; ++i) {
+ #if 0 // ol_i_id is no need to be unique.
+       { redo1:
+@@ -110,7 +113,6 @@ public:
+ #endif
+       if (opt.num_wh == 1 || random_int(0, 99) != 0) {
+         items[i].ol_supply_w_id = w_id;
+-        remote = false;
+       } else {
+         do {
+           items[i].ol_supply_w_id = random_int(ID_START, opt.num_wh);
+diff --git a/include/tpcc/tpcc_tx_neworder.hh b/include/tpcc/tpcc_tx_neworder.hh
+index 8a1aef9..a343e8a 100644
+--- a/include/tpcc/tpcc_tx_neworder.hh
++++ b/include/tpcc/tpcc_tx_neworder.hh
+@@ -346,9 +346,12 @@ bool run_new_order(TxExecutor& tx, TPCCQuery::NewOrder* query,
+       return false;
+     }
+ 
++    // S_REMOTE_CNT counts per order line (TPC-C 2.4.2.2), unlike
++    // O_ALL_LOCAL, which `remote` gives for the whole order.
++    const bool item_remote = (ol_supply_w_id != w_id);
+     Stock sto;
+-    if (!get_and_update_stock<TxExecutor, TxStatus>(tx, ol_supply_w_id, ol_i_id,
+-                                                    ol_quantity, remote, sto))
++    if (!get_and_update_stock<TxExecutor, TxStatus>(
++            tx, ol_supply_w_id, ol_i_id, ol_quantity, item_remote, sto))
+       return false;
+ 
+     double i_price = item->I_PRICE;
+diff --git a/include/tpcc/tpcc_tx_orderstatus.hh b/include/tpcc/tpcc_tx_orderstatus.hh
+index f7629eb..163501d 100644
+--- a/include/tpcc/tpcc_tx_orderstatus.hh
++++ b/include/tpcc/tpcc_tx_orderstatus.hh
+@@ -27,15 +27,18 @@ bool get_order_key_by_customer_id(TxExecutor& tx, uint16_t w_id, uint8_t d_id,
+   SimpleKey<16> left_key, right_key;
+   Order::CreateSecondaryKey(w_id, d_id, c_id, 1, left_key.ptr());
+   Order::CreateSecondaryKey(w_id, d_id, c_id + 1, 1, right_key.ptr());
++  // Every order of the customer, in ascending O_ID order (the last key
++  // field): the scan has no limit, since a limit keeps the smallest keys.
+   Status status = tx.scan(Storage::OrderSecondary, left_key.view(), false,
+-                          right_key.view(), true, result, 1);
++                          right_key.view(), true, result, -1);
+   // A failed scan is a concurrency conflict that run() retries; it is not
+   // reported on stdout (output during the run distorts the measurement).
+   if (status != Status::OK || tx.status_ == TransactionStatus::aborted) {
+     return false;
+   }
+-  if (result.size() != 1) { return false; }
+-  TupleBody* body = *result.begin();
++  if (result.empty()) { return false; }
++  // TPC-C 2.6.2.2: the order with the largest O_ID, the most recent one.
++  TupleBody* body = result.back();
+   o_key = body->get_value().cast_to<SimpleKey<8>>();
+   return true;
+ }
+diff --git a/include/tpcc/tpcc_tx_payment.hh b/include/tpcc/tpcc_tx_payment.hh
+index 1a8a79c..a5506c8 100644
+--- a/include/tpcc/tpcc_tx_payment.hh
++++ b/include/tpcc/tpcc_tx_payment.hh
+@@ -182,7 +182,8 @@ bool get_and_update_customer(TxExecutor& tx, const SimpleKey<8>& c_key,
+   Customer& new_cust = c_obj.ref();
+   ::memcpy(&new_cust, &old_cust, sizeof(new_cust));
+ 
+-  new_cust.C_BALANCE += h_amount;
++  // TPC-C 2.5.2.2: a payment lowers the customer's balance.
++  new_cust.C_BALANCE -= h_amount;
+   new_cust.C_YTD_PAYMENT += h_amount;
+   new_cust.C_PAYMENT_CNT += 1;
+ 
+diff --git a/include/tpcc/tpcc_tx_stocklevel.hh b/include/tpcc/tpcc_tx_stocklevel.hh
+index d612e78..eaa2486 100644
+--- a/include/tpcc/tpcc_tx_stocklevel.hh
++++ b/include/tpcc/tpcc_tx_stocklevel.hh
+@@ -1,5 +1,8 @@
+ #pragma once
+ 
++#include <algorithm>
++#include <vector>
++
+ #include "../tuple_body.hh"
+ 
+ #include "tpcc_query.hh"
+@@ -57,10 +60,13 @@ bool run_stock_level(TxExecutor& tx, TPCCQuery::StockLevel* query) {
+   std::vector<uint32_t> ol_i_ids;
+   for (auto& tuple : result) {
+     const OrderLine& o = tuple->get_value().cast_to<OrderLine>();
+-    if (o.OL_I_ID != 1) { // if not unused item id
+-      ol_i_ids.emplace_back(o.OL_I_ID);
+-    }
++    // Item ids start at 1, so every one of them counts.
++    ol_i_ids.emplace_back(o.OL_I_ID);
+   }
++  // TPC-C 2.8.2.2 counts distinct items: read each STOCK row once.
++  std::sort(ol_i_ids.begin(), ol_i_ids.end());
++  ol_i_ids.erase(std::unique(ol_i_ids.begin(), ol_i_ids.end()),
++                 ol_i_ids.end());
+ 
+   uint32_t low_stock = 0;
+   const Stock* stock;
+-- 
+2.34.1
+

@@ -1,0 +1,637 @@
+From c7ce1eb1f8beccd75a1acb5595154ad14c5608f4 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 17:57:54 +0900
+Subject: [PATCH 08/16] Stage 2 S2-1: Fix TPC-C and BoMB retry, OrderLine
+ index, loader bounds, and BoM leaf bugs
+
+---
+ include/bomb.hh                     | 170 ++++++++++++++++++++--------
+ include/tpcc.hh                     |  35 ++++--
+ include/tpcc/tpcc_initializer.hh    |  49 ++++++--
+ include/tpcc/tpcc_tx_neworder.hh    |  32 ++++--
+ include/tpcc/tpcc_tx_orderstatus.hh |   4 +-
+ include/tpcc/tpcc_tx_payment.hh     |   5 +-
+ 6 files changed, 220 insertions(+), 75 deletions(-)
+
+diff --git a/include/bomb.hh b/include/bomb.hh
+index 5c77aca..d646795 100644
+--- a/include/bomb.hh
++++ b/include/bomb.hh
+@@ -1,5 +1,6 @@
+ #pragma once
+ 
++#include <algorithm>
+ #include <atomic>
+ #include <thread>
+ #include <vector>
+@@ -251,7 +252,7 @@ public:
+ 
+   void collect_leafs(std::vector<Node*>& nodes) {
+     if (this->is_leaf()) { nodes.push_back(this); }
+-    for (auto& child : childs_) { child->collect_nodes(nodes); }
++    for (auto& child : childs_) { child->collect_leafs(nodes); }
+   }
+ 
+   double calculate_cost() {
+@@ -408,9 +409,10 @@ public:
+           break;
+         case TxType::ChangeRawMaterial:
+           // get a root_wip item id randomly (deleted item is selected from the tree)
+-          i_id =
+-              w->rnd_.random_int(get_i_id_work_start(),
+-                                 get_i_id_work_start() + FLAGS_bomb_work_size);
++          // (random_int is inclusive on both ends)
++          i_id = w->rnd_.random_int(get_i_id_work_start(),
++                                    get_i_id_work_start() +
++                                        FLAGS_bomb_work_size - 1);
+           // get a material item id to insert
+           m_id = w->rnd_.random_int(get_i_id_material_start(),
+                                     get_i_id_material_start() +
+@@ -571,6 +573,16 @@ public:
+     return status;
+   }
+ 
++  // Frees a tree made by build_bom_tree(). Never call it on a tree owned by
++  // bom_cache_.
++  static void delete_bom_tree(Node* n) {
++    if (n == nullptr) return;
++    for (Node* child : n->childs_) { delete_bom_tree(child); }
++    delete n;
++  }
++
++  // The caller owns the returned tree and frees it with delete_bom_tree().
++  // Returns nullptr when the transaction aborted during a scan.
+   Node* build_bom_tree(TxExecutor& tx, uint32_t id) {
+     SimpleKey<8> low, up;
+     std::vector<TupleBody*> result;
+@@ -586,8 +598,11 @@ public:
+               true, result);
+       if (FLAGS_bomb_interactive_ms && !tx.reconnoitering_)
+         sleepMicroSec(FLAGS_bomb_interactive_ms);
+-      if (tx.status_ == TransactionStatus::aborted)
+-        return nullptr; // TODO: clean up tree
++      if (tx.status_ == TransactionStatus::aborted) {
++        // Every node made so far hangs off root, so this frees all of them.
++        delete_bom_tree(root);
++        return nullptr;
++      }
+       for (auto& tuple : result) {
+         const ItemConstructionMaster& ic =
+             tuple->get_value().cast_to<ItemConstructionMaster>();
+@@ -651,7 +666,10 @@ public:
+       SimpleKey<8> key;
+       MaterialCostMaster::CreateKey(query.args.f_id, m_id, key.ptr());
+       TupleBody* body;
+-      tx.read(Storage::MaterialCostMaster, key.view(), &body);
++      // tx.read leaves *body untouched unless it returns Status::OK.
++      Status stat = tx.read(Storage::MaterialCostMaster, key.view(), &body);
++      if (stat != Status::OK || tx.status_ == TransactionStatus::aborted)
++        return;
+       MaterialCostMaster& old = body->get_value().cast_to<MaterialCostMaster>();
+       HeapObject obj;
+       obj.template allocate<MaterialCostMaster>();
+@@ -712,18 +730,26 @@ public:
+       root->get_all_nodes(nodes);
+       for (auto& node : nodes) {
+         if (node->is_leaf()) {
+-          if (!get_material_cost(tx, f_id, node->i_id_, node->unit_cost_))
++          if (!get_material_cost(tx, f_id, node->i_id_, node->unit_cost_)) {
++            delete_bom_tree(root);
+             return;
++          }
+         }
+       }
+       costs.emplace(p_id, root->calculate_cost());
++      // This tree is not cached, so it is freed as soon as its cost is known.
++      delete_bom_tree(root);
+     }
+     for (const auto& [p_id, cost] : costs) {
+       Status status = update_product_cost_master(tx, f_id, p_id, cost);
++      if (tx.status_ == TransactionStatus::aborted) return;
+       if (status == Status::WARN_NOT_FOUND) {
+         status = insert_product_cost_master(tx, f_id, p_id, 0.0);
+         if (FLAGS_bomb_interactive_ms) sleepMicroSec(FLAGS_bomb_interactive_ms);
+-        if (stat != Status::OK) {
++        // An insert that aborted the transaction is a retry, not a fatal
++        // error.
++        if (tx.status_ == TransactionStatus::aborted) return;
++        if (status != Status::OK) {
+           std::stringstream ss;
+           ss << "ERROR: insert product cost master fails " << f_id << " "
+              << p_id;
+@@ -732,7 +758,7 @@ public:
+         }
+       }
+       if (tx.status_ == TransactionStatus::aborted) return;
+-      if (tx.quit_) { // for long read phase
++      if (loadAcquire(tx.quit_)) { // for long read phase
+         tx.abort();
+         tx.status_ = TransactionStatus::invalid;
+         return;
+@@ -870,23 +896,14 @@ public:
+     uint32_t f_id = query.args.f_id;
+     uint32_t p_id = query.args.p_id;
+     for (auto& i_id : query.args.i_id_set) {
++      // A failed insert is a conflict that run() handles. Nothing is printed
++      // on the failure paths of the transaction functions: output during the
++      // run distorts the measurement.
+       stat = insert_item_construction_master(tx, p_id, i_id, 1.0);
+-      if (stat != Status::OK) {
+-        std::stringstream ss;
+-        ss << "WARN: insert bom table fails " << f_id << " " << i_id;
+-        dump(tx.thid_, ss.str());
+-        return stat;
+-      }
+-    }
+-
+-    stat = insert_item_manufacturing_master(tx, f_id, p_id, 10.0);
+-    if (stat != Status::OK) {
+-      std::stringstream ss;
+-      ss << "WARN: insert product table fails " << f_id << " " << p_id;
+-      dump(tx.thid_, ss.str());
++      if (stat != Status::OK) return stat;
+     }
+ 
+-    return stat;
++    return insert_item_manufacturing_master(tx, f_id, p_id, 10.0);
+   }
+ 
+   Status run_delete_product(TxExecutor& tx, Query& query) {
+@@ -894,12 +911,16 @@ public:
+     tx.reconnoiter_begin(); // Do target selection as if read from cache
+     Status stat = select_im_by_factory(tx, query.args.f_id, product_ids);
+     tx.reconnoiter_end();
+-    if (stat != Status::OK) return stat;
++    if (stat != Status::OK) {
++      // reconnoiter_end() put status_ back to inflight; mark the failed
++      // selection as an abort so that run() retries this query.
++      tx.status_ = TransactionStatus::aborted;
++      return stat;
++    }
+ 
+     uint32_t product_id = select_random(product_ids);
+     stat = delete_item_manufacturing_master(tx, query.args.f_id, product_id);
+     if (FLAGS_bomb_interactive_ms) sleepMicroSec(FLAGS_bomb_interactive_ms);
+-    if (stat != Status::OK) { dump(tx.thid_, "delete product fail"); }
+     return stat;
+   }
+ 
+@@ -913,12 +934,8 @@ public:
+ 
+   void run_change_product(TxExecutor& tx, Query& query) {
+     Status stat = run_delete_product(tx, query);
+-    if (stat != Status::OK) {
+-      dump(tx.thid_, "delete product fail");
+-      return;
+-    } else {
+-      run_add_new_prodcut(tx, query);
+-    }
++    if (stat != Status::OK) return;
++    run_add_new_prodcut(tx, query);
+   }
+ 
+   Status run_add_raw_material(TxExecutor& tx, Query& query) {
+@@ -933,11 +950,14 @@ public:
+     tx.reconnoiter_begin(); // Do target selection as if read from cache
+     auto ret = select_materials_by_item_id(tx, query.args.i_id, material_ids);
+     tx.reconnoiter_end();
+-    if (ret != Status::OK) return ret;
++    if (ret != Status::OK) {
++      // See run_delete_product(): reconnoiter_end() reset status_.
++      tx.status_ = TransactionStatus::aborted;
++      return ret;
++    }
+ 
+     if (material_ids.size() == 1) {
+-      dump(tx.thid_,
+-           "WARN: No target records, but continue by adding a new material");
++      // Only one material is left, so add a new one instead of deleting it.
+       return run_add_raw_material(tx, query);
+     }
+ 
+@@ -962,16 +982,43 @@ public:
+     tx.reconnoiter_begin(); // Do target selection as if read from cache
+     auto ret = select_materials_by_item_id(tx, query.args.i_id, material_ids);
+     tx.reconnoiter_end();
+-    if (ret != Status::OK) return;
++    if (ret != Status::OK) {
++      // See run_delete_product(): reconnoiter_end() reset status_.
++      tx.status_ = TransactionStatus::aborted;
++      return;
++    }
+ 
+     auto pair = select_random(material_ids);
+     auto parent_id = pair.first;
+     auto material_id = pair.second;
++    uint32_t new_id = query.args.m_id;
++
++    // This transaction must not change how many materials parent_id has. A
++    // tree that loses materials ends up with none, and from then on the
++    // selection above fails on every retry.
++
++    // parent_id may already use new_id (new_id == material_id is one such
++    // case). The record (parent_id, new_id) cannot be inserted again, so the
++    // delete would be the only write. Rewrite the existing record instead.
++    bool in_use = std::find(material_ids.begin(), material_ids.end(),
++                            std::make_pair(parent_id, new_id)) !=
++                  material_ids.end();
++    if (in_use) {
++      // A status other than OK is handled like a failed delete below.
++      (void) update_item_construction_master(tx, parent_id, new_id, 10.0);
++      if (FLAGS_bomb_interactive_ms) sleepMicroSec(FLAGS_bomb_interactive_ms);
++      return;
++    }
++
+     Status stat = delete_item_construction_master(tx, parent_id, material_id);
+     if (FLAGS_bomb_interactive_ms) sleepMicroSec(FLAGS_bomb_interactive_ms);
+     if (stat != Status::OK) return;
+-    insert_item_construction_master(tx, parent_id, query.args.m_id, 10.0);
++    stat = insert_item_construction_master(tx, parent_id, new_id, 10.0);
+     if (FLAGS_bomb_interactive_ms) sleepMicroSec(FLAGS_bomb_interactive_ms);
++    // The selection is not part of the read set, so another transaction may
++    // have given new_id to parent_id since then. Committing now would keep the
++    // delete alone, so abort and let run() retry with a fresh selection.
++    if (stat != Status::OK) tx.status_ = TransactionStatus::aborted;
+   }
+ 
+   void run_change_product_quantity(TxExecutor& tx, Query& query) {
+@@ -979,7 +1026,11 @@ public:
+     tx.reconnoiter_begin(); // Do target selection as if read from cache
+     Status stat = select_im_by_factory(tx, query.args.f_id, product_ids);
+     tx.reconnoiter_end();
+-    if (stat != Status::OK) return;
++    if (stat != Status::OK) {
++      // See run_delete_product(): reconnoiter_end() reset status_.
++      tx.status_ = TransactionStatus::aborted;
++      return;
++    }
+     if (product_ids.size() == 0) {
+       dump(tx.thid_, "ERROR: No target records.");
+       ERR;
+@@ -1011,15 +1062,21 @@ public:
+     // WIP with i_id may not have leaf nodes (materials),
+     // so recursively scan and get all materials
+     Node* parent = build_bom_tree(tx, i_id);
+-    if (parent == nullptr) ERR; // TODO: retry?
++    // The scan aborted. The callers turn any non-OK status into a retry.
++    if (parent == nullptr) return Status::ERROR_CONCURRENT_WRITE_OR_DELETE;
+ 
+     std::vector<Node*> nodes;
+     parent->get_all_leafs(nodes);
+ 
+-    if (nodes.size() == 0) ERR; // TODO: retry?
++    if (nodes.empty()) {
++      delete_bom_tree(parent);
++      return Status::WARN_NOT_FOUND;
++    }
+     for (auto& node : nodes) {
+       material_ids.emplace_back(node->parent_->i_id_, node->i_id_);
+     }
++    // material_ids holds ids only, so the tree is no longer needed.
++    delete_bom_tree(parent);
+     return Status::OK;
+   }
+ 
+@@ -1133,7 +1190,9 @@ public:
+ 
+     if (tx.status_ == TransactionStatus::aborted) {
+       tx.abort();
+-      tx.result_->local_abort_counts_++;
++      // storeRelease: other threads read these counters with loadAcquire.
++      storeRelease(tx.result_->local_abort_counts_,
++                   tx.result_->local_abort_counts_ + 1);
+       tx.result_->local_abort_counts_per_tx_[get_tx_type(query.type)]++;
+ #if ADD_ANALYSIS
+       ++tx.result_->local_early_aborts_;
+@@ -1144,13 +1203,15 @@ public:
+     if (!tx.commit()) {
+       tx.abort();
+       if (tx.status_ == TransactionStatus::invalid) return;
+-      tx.result_->local_abort_counts_++;
++      storeRelease(tx.result_->local_abort_counts_,
++                   tx.result_->local_abort_counts_ + 1);
+       tx.result_->local_abort_counts_per_tx_[get_tx_type(query.type)]++;
+       goto RETRY;
+     }
+ 
+     if (loadAcquire(tx.quit_)) return;
+-    tx.result_->local_commit_counts_++;
++    storeRelease(tx.result_->local_commit_counts_,
++                 tx.result_->local_commit_counts_ + 1);
+     tx.result_->local_commit_counts_per_tx_[get_tx_type(query.type)]++;
+ 
+     auto end = std::chrono::high_resolution_clock::now();
+@@ -1379,7 +1440,9 @@ public:
+   static void makeDB(Param* param) {
+     Xoroshiro128Plus rand;
+     rand.init();
+-    size_t maxthread = 64;
++    // Bounded loader parallelism (and never more threads than root WIPs).
++    size_t maxthread =
++        std::min<size_t>(16, std::max<size_t>(1, FLAGS_bomb_work_size));
+     std::vector<std::thread> thv;
+     auto product_start = get_i_id_product_start();
+     auto root_wip_start = get_i_id_work_start();
+@@ -1398,12 +1461,23 @@ public:
+     // load item construction master for work in progress
+     std::cout << "load item construction master for work in progress"
+               << std::endl;
++    // Split the root WIP indices 0 .. FLAGS_bomb_work_size - 1 into maxthread
++    // consecutive, disjoint intervals: every thread gets `base` indices and
++    // the first `extra` threads get one more, so each index is loaded by
++    // exactly one thread whether or not the size divides evenly.
++    const uint64_t work_size = FLAGS_bomb_work_size;
++    const uint64_t base = work_size / maxthread;
++    const uint64_t extra = work_size % maxthread;
++    uint64_t start = 0;
+     for (size_t i = 0; i < maxthread; i++) {
+-      thv.emplace_back(
+-          load_work_in_progress, i, param, std::ref(ItemIdCounter),
+-          i * (FLAGS_bomb_work_size / maxthread),
+-          (i + 1) * ((FLAGS_bomb_work_size + maxthread - 1) / maxthread) - 1);
++      const uint64_t count = base + (i < extra ? 1 : 0);
++      if (count == 0) break; // only when FLAGS_bomb_work_size is 0
++      const uint64_t end = start + count - 1; // inclusive
++      thv.emplace_back(load_work_in_progress, i, param, std::ref(ItemIdCounter),
++                       start, end);
++      start = end + 1;
+     }
++    assert(start == work_size);
+     for (auto& th : thv) th.join();
+ 
+     // load item construction master for finished products
+diff --git a/include/tpcc.hh b/include/tpcc.hh
+index 5cd9c7f..83423a0 100644
+--- a/include/tpcc.hh
++++ b/include/tpcc.hh
+@@ -45,19 +45,24 @@ public:
+     Query query;
+     TPCCQuery::Option option;
+ 
+-  RETRY:
++    // Generate once, before RETRY: a concurrency abort must retry the very
++    // same logical transaction, not draw a new one.
+     query.generate(w_id, option);
+ 
++  RETRY:
+     if (tx.isLeader()) { tx.leaderWork(); }
+ 
+     if (loadAcquire(tx.quit_)) return;
+ 
+     tx.begin();
+ 
++    // Set only by NewOrder, for the intentional rollback of TPC-C 2.4.1.4.
++    bool user_abort = false;
++
+     switch (query.type) {
+       case TxType::NewOrder:
+-        if (!run_new_order<TxExecutor, TransactionStatus>(tx,
+-                                                          &query.new_order)) {
++        if (!run_new_order<TxExecutor, TransactionStatus>(tx, &query.new_order,
++                                                          &user_abort)) {
+           tx.status_ = TransactionStatus::aborted;
+         }
+         break;
+@@ -89,9 +94,19 @@ public:
+         break;
+     }
+ 
++    if (query.type == TxType::NewOrder && user_abort) {
++      // The rollback is the specified outcome of this query, so it is
++      // neither a concurrency abort (not counted, not retried) nor a commit.
++      // Return and let the caller draw the next query.
++      tx.abort();
++      return;
++    }
++
+     if (tx.status_ == TransactionStatus::aborted) {
+       tx.abort();
+-      tx.result_->local_abort_counts_++;
++      // storeRelease: other threads read these counters with loadAcquire.
++      storeRelease(tx.result_->local_abort_counts_,
++                   tx.result_->local_abort_counts_ + 1);
+       tx.result_->local_abort_counts_per_tx_[get_tx_type(query.type)]++;
+ #if ADD_ANALYSIS
+       ++tx.result_->local_early_aborts_;
+@@ -102,13 +117,15 @@ public:
+     if (!tx.commit()) {
+       tx.abort();
+       if (tx.status_ == TransactionStatus::invalid) return;
+-      tx.result_->local_abort_counts_++;
++      storeRelease(tx.result_->local_abort_counts_,
++                   tx.result_->local_abort_counts_ + 1);
+       tx.result_->local_abort_counts_per_tx_[get_tx_type(query.type)]++;
+       goto RETRY;
+     }
+ 
+     if (loadAcquire(tx.quit_)) return;
+-    tx.result_->local_commit_counts_++;
++    storeRelease(tx.result_->local_commit_counts_,
++                 tx.result_->local_commit_counts_ + 1);
+     tx.result_->local_commit_counts_per_tx_[get_tx_type(query.type)]++;
+ 
+     return;
+@@ -121,7 +138,11 @@ public:
+     rand.init();
+ 
+     // TODO: move this codes to appropriate place
+-    // set_tx_name(TxType::xxx, "xxx");
++    set_tx_name(TxType::NewOrder, "NewOrder");
++    set_tx_name(TxType::Payment, "Payment");
++    set_tx_name(TxType::OrderStatus, "OrderStatus");
++    set_tx_name(TxType::Delivery, "Delivery");
++    set_tx_name(TxType::StockLevel, "StockLevel");
+ 
+     TPCCInitializaer<Tuple, Param>::load(param);
+   }
+diff --git a/include/tpcc/tpcc_initializer.hh b/include/tpcc/tpcc_initializer.hh
+index 64d94b7..7decdb3 100644
+--- a/include/tpcc/tpcc_initializer.hh
++++ b/include/tpcc/tpcc_initializer.hh
+@@ -8,7 +8,9 @@
+ #pragma once
+ 
+ #include <algorithm>
++#include <atomic>
+ #include <cassert>
++#include <cstddef>
+ #include <thread>
+ #include <vector>
+ 
+@@ -276,7 +278,7 @@ public:
+                     std::move(key_obj));
+     }
+     //O_OL_CNT orderlines per order.
+-    for (uint8_t ol_num = 1; ol_num <= order.O_OL_CNT + 1; ol_num++) {
++    for (uint8_t ol_num = 1; ol_num <= order.O_OL_CNT; ol_num++) {
+       load_orderline(param, w_id, d_id, o_id, ol_num);
+     }
+ 
+@@ -481,18 +483,45 @@ public:
+   static void load(Param* param) {
+     //ID 1-origin
+ 
+-    std::vector<std::thread> thv;
+     std::cout << "[start] load." << std::endl;
+ 
+-    thv.emplace_back(load_item, param);
+-    for (std::size_t w = 1; w <= FLAGS_tpcc_num_wh; ++w) {
+-      thv.emplace_back(load_warehouse, param, w);
+-      //100,000 stocks per warehouse
+-      thv.emplace_back(load_stock, param, w);
+-      //10 districts per warehouse
+-      thv.emplace_back(load_district, param, w);
+-    }
++    // Task 0 loads the items. Each warehouse w (1-origin) then owns three
++    // tasks: its warehouse row, its 100,000 stocks and its 10 districts.
++    // A bounded pool runs them, instead of one thread per task (193 threads
++    // at 64 warehouses).
++    constexpr std::size_t max_loader_threads{16};
++    const std::size_t task_count =
++        1 + 3 * static_cast<std::size_t>(FLAGS_tpcc_num_wh);
++    const std::size_t worker_count = std::min<std::size_t>(
++        max_loader_threads, std::max<std::size_t>(1, task_count));
++    std::atomic<std::size_t> next_task{0};
++
++    auto worker = [param, task_count, &next_task]() {
++      for (;;) {
++        const std::size_t task = next_task.fetch_add(1);
++        if (task >= task_count) return;
++        if (task == 0) {
++          load_item(param);
++          continue;
++        }
++        const auto w = static_cast<std::uint16_t>((task - 1) / 3 + 1);
++        switch ((task - 1) % 3) {
++          case 0:
++            load_warehouse(param, w);
++            break;
++          case 1:
++            load_stock(param, w);
++            break;
++          default:
++            load_district(param, w);
++            break;
++        }
++      }
++    };
+ 
++    std::vector<std::thread> thv;
++    thv.reserve(worker_count);
++    for (std::size_t i = 0; i < worker_count; ++i) { thv.emplace_back(worker); }
+     for (auto&& th : thv) { th.join(); }
+     std::cout << "[end] load." << std::endl;
+   }
+diff --git a/include/tpcc/tpcc_tx_neworder.hh b/include/tpcc/tpcc_tx_neworder.hh
+index d5a105b..f3cdfe4 100644
+--- a/include/tpcc/tpcc_tx_neworder.hh
++++ b/include/tpcc/tpcc_tx_neworder.hh
+@@ -106,7 +106,8 @@ bool insert_order(TxExecutor& tx, uint32_t o_id, uint8_t d_id, uint16_t w_id,
+   if (FLAGS_tpcc_interactive_ms) sleepMs(FLAGS_tpcc_interactive_ms);
+   if (stat == Status::WARN_ALREADY_EXISTS ||
+       tx.status_ == TransactionStatus::aborted) {
+-    dump(tx.thid_, "insert order failed");
++    // A concurrency conflict: run() counts the abort and retries. Nothing is
++    // printed on this path, because output here distorts the measurement.
+     return false;
+   }
+   SimpleKey<16> o_sec_key;
+@@ -115,7 +116,6 @@ bool insert_order(TxExecutor& tx, uint32_t o_id, uint8_t d_id, uint16_t w_id,
+                    TupleBody(o_sec_key.view(), std::move(key_obj)));
+   if (stat == Status::WARN_ALREADY_EXISTS ||
+       tx.status_ == TransactionStatus::aborted) {
+-    dump(tx.thid_, "insert order-secondary failed");
+     return false;
+   }
+   return true;
+@@ -283,8 +283,16 @@ bool insert_orderline(TxExecutor& tx, uint32_t o_id, uint8_t d_id,
+   return true;
+ }
+ 
++/**
++ * @param user_abort optional. Set to true when the transaction stops on the
++ * intentional "unused item number" rollback of TPC-C 2.4.1.4 (rbk == 1), as
++ * opposed to a concurrency abort. The function returns false in both cases.
++ */
+ template <typename TxExecutor, typename TxStatus>
+-bool run_new_order(TxExecutor& tx, TPCCQuery::NewOrder* query) {
++bool run_new_order(TxExecutor& tx, TPCCQuery::NewOrder* query,
++                   bool* user_abort = nullptr) {
++  if (user_abort != nullptr) *user_abort = false;
++
+   bool remote = query->remote;
+   uint16_t w_id = query->w_id;
+   uint8_t d_id = query->d_id;
+@@ -317,7 +325,15 @@ bool run_new_order(TxExecutor& tx, TPCCQuery::NewOrder* query) {
+     uint8_t ol_quantity = query->items[ol_num].ol_quantity;
+ 
+     const Item* item;
+-    if (!get_item<TxExecutor, TxStatus>(tx, ol_i_id, item)) return false;
++    if (!get_item<TxExecutor, TxStatus>(tx, ol_i_id, item)) {
++      // Not found while still inflight, for an item number outside the
++      // loaded range: the rollback the query asked for, not a conflict.
++      if (user_abort != nullptr && tx.status_ != TxStatus::aborted &&
++          ol_i_id > MAX_ITEMS) {
++        *user_abort = true;
++      }
++      return false;
++    }
+ 
+     Stock sto;
+     if (!get_and_update_stock<TxExecutor, TxStatus>(tx, ol_supply_w_id, ol_i_id,
+@@ -331,9 +347,11 @@ bool run_new_order(TxExecutor& tx, TPCCQuery::NewOrder* query) {
+     double ol_amount =
+         ol_quantity * i_price * (1.0 + w_tax + d_tax) * (1.0 - c_discount);
+ 
+-    if (!insert_orderline<TxExecutor, TxStatus>(tx, o_id, d_id, w_id, ol_num,
+-                                                ol_i_id, ol_supply_w_id,
+-                                                ol_quantity, ol_amount, sto))
++    // OL_NUMBER is 1-based (1 .. ol_cnt), as Delivery / OrderStatus /
++    // StockLevel and the loader expect; ol_num indexes query->items from 0.
++    if (!insert_orderline<TxExecutor, TxStatus>(
++            tx, o_id, d_id, w_id, static_cast<uint8_t>(ol_num + 1), ol_i_id,
++            ol_supply_w_id, ol_quantity, ol_amount, sto))
+       return false;
+   } // end of ol loop
+ 
+diff --git a/include/tpcc/tpcc_tx_orderstatus.hh b/include/tpcc/tpcc_tx_orderstatus.hh
+index 3af625c..f7629eb 100644
+--- a/include/tpcc/tpcc_tx_orderstatus.hh
++++ b/include/tpcc/tpcc_tx_orderstatus.hh
+@@ -29,9 +29,9 @@ bool get_order_key_by_customer_id(TxExecutor& tx, uint16_t w_id, uint8_t d_id,
+   Order::CreateSecondaryKey(w_id, d_id, c_id + 1, 1, right_key.ptr());
+   Status status = tx.scan(Storage::OrderSecondary, left_key.view(), false,
+                           right_key.view(), true, result, 1);
++  // A failed scan is a concurrency conflict that run() retries; it is not
++  // reported on stdout (output during the run distorts the measurement).
+   if (status != Status::OK || tx.status_ == TransactionStatus::aborted) {
+-    dump(tx.thid_,
+-         "cannot get order ID by scanning order-secondary with customer ID");
+     return false;
+   }
+   if (result.size() != 1) { return false; }
+diff --git a/include/tpcc/tpcc_tx_payment.hh b/include/tpcc/tpcc_tx_payment.hh
+index af67390..f232379 100644
+--- a/include/tpcc/tpcc_tx_payment.hh
++++ b/include/tpcc/tpcc_tx_payment.hh
+@@ -159,13 +159,16 @@ bool get_customer_key_by_last_name(uint16_t c_w_id, uint8_t c_d_id,
+  */
+ template <typename TxExecutor, typename TxStatus>
+ bool get_and_update_customer(TxExecutor& tx, const SimpleKey<8>& c_key,
+-                             uint32_t c_id, uint8_t c_d_id, uint16_t c_w_id,
++                             uint32_t& c_id, uint8_t c_d_id, uint16_t c_w_id,
+                              uint8_t d_id, uint16_t w_id, double h_amount) {
+   TupleBody* body;
+   Status stat = tx.read(Storage::Customer, c_key.view(), &body);
+   if (FLAGS_tpcc_interactive_ms) sleepMs(FLAGS_tpcc_interactive_ms);
+   if (stat != Status::OK) { return false; }
+   const Customer& old_cust = body->get_value().cast_to<Customer>();
++  // A by-last-name query carries no c_id; take it from the row so that the
++  // C_DATA text below and the caller's history row use the real customer.
++  c_id = old_cust.C_ID;
+ 
+   HeapObject c_obj;
+   c_obj.allocate<Customer>();
+-- 
+2.34.1
+

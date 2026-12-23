@@ -1,0 +1,7 @@
+broken_branch: broken-stage2-no-read-validation
+broken_commit: 7eba9f15a1e76a440abc17e600ee7fc428cb4e72
+main_branch_check: astrolabe-main @ 2a0ed9646fd0f448879f187b9a007ddfeebe4b61
+=== Negative Control 1: YCSB multi_hot (trace_v2) ===
+checker_exit_code_ycsb=1
+=== Negative Control 2: TPC-C wh=1 (trace_v2) ===
+checker_exit_code_tpcc=1

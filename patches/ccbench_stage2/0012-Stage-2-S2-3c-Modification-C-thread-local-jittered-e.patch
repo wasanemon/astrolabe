@@ -1,0 +1,224 @@
+From b21a798abae5bf3acffcdd89864c203043fab324 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 19:18:07 +0900
+Subject: [PATCH 12/16] Stage 2 S2-3c: Modification C (thread-local jittered
+ exponential backoff)
+
+---
+ cc/silo/CMakeLists.txt         |  1 +
+ cc/silo/include/transaction.hh | 39 +++++++++++++++++++++----
+ cc/silo/transaction.cc         | 53 +++++++++++++++++++++++++++++++++-
+ cc/silo/util.cc                |  1 +
+ cmake/Options.cmake            |  1 +
+ include/tpcc.hh                |  9 +++++-
+ 6 files changed, 96 insertions(+), 8 deletions(-)
+
+diff --git a/cc/silo/CMakeLists.txt b/cc/silo/CMakeLists.txt
+index d9284db..49435ff 100644
+--- a/cc/silo/CMakeLists.txt
++++ b/cc/silo/CMakeLists.txt
+@@ -8,6 +8,7 @@ ccbench_add_protocol(silo
+     PROCEDURE_SORT=${CCBENCH_PROCEDURE_SORT}
+     SILO_EARLY_LOCK_HOT=${CCBENCH_SILO_EARLY_LOCK_HOT}
+     SILO_EARLY_VALIDATION=${CCBENCH_SILO_EARLY_VALIDATION}
++    SILO_LOCAL_BACKOFF=${CCBENCH_SILO_LOCAL_BACKOFF}
+     SILO_READER_NO_WAIT=${CCBENCH_SILO_READER_NO_WAIT}
+     SLEEP_READ_PHASE=${CCBENCH_SLEEP_READ_PHASE}
+     WAL=${CCBENCH_WAL}
+diff --git a/cc/silo/include/transaction.hh b/cc/silo/include/transaction.hh
+index edd45fc..75b8a70 100644
+--- a/cc/silo/include/transaction.hh
++++ b/cc/silo/include/transaction.hh
+@@ -83,6 +83,19 @@ public:
+    * aborted the attempt. A diagnostic counter: it only ever grows.
+    */
+   uint64_t wait_timeout_aborts_ = 0;
++  /**
++   * Design change C (SILO_LOCAL_BACKOFF): how many concurrency aborts this
++   * worker has had in a row, the `k` of the backoff in abort(). A commit and
++   * a user abort set it back to 0. Only abort() with SILO_LOCAL_BACKOFF == 1
++   * raises it.
++   */
++  std::uint32_t consecutive_aborts_ = 0;
++  /**
++   * State of the SplitMix64 generator that draws the backoff jitter. It is
++   * private to this worker and seeded from the thread id alone, so drawing
++   * from it never changes what the workload's generators produce.
++   */
++  std::uint64_t backoff_rng_state_;
+   size_t thid_;
+   /* lock_num_ ...
+    * the number of locks in local write set.
+@@ -120,7 +133,10 @@ public:
+   // char return_val_[VAL_SIZE];
+ 
+   TxExecutor(int thid, Result* res, const bool& quit)
+-      : thid_(thid), result_(res), backoff_(FLAGS_clocks_per_us), quit_(quit),
++      : backoff_rng_state_(
++            0x9e3779b97f4a7c15ULL ^
++            (static_cast<std::uint64_t>(thid) * 0xbf58476d1ce4e5b9ULL + 1ULL)),
++        thid_(thid), result_(res), backoff_(FLAGS_clocks_per_us), quit_(quit),
+         callback_(TxScanCallback(this)) {
+     // latest_log_header_.init();
+     max_rset_.obj_ = 0;
+@@ -141,12 +157,23 @@ public:
+   }
+ 
+   /**
+-   * @brief function about abort.
+-   * Clean-up local read/write set.
+-   * Release locks.
+-   * @return void
++   * @brief Ends the current attempt without committing: releases the early
++   * locks, retires the uncommitted INSERTs and clears the local read/write
++   * sets. After that the transaction holds no lock.
++   *
++   * @param [in] is_user_abort true when the rollback is the outcome the
++   * workload asked for (the invalid-item NewOrder of TPC-C 2.4.1.4), false
++   * for a concurrency abort that the caller retries.
++   *
++   * With SILO_LOCAL_BACKOFF == 1 (design change C) a concurrency abort then
++   * waits, holding no lock, for a time drawn uniformly from
++   * [0, min(256 us, 2 us * 2^k)], where k is the number of concurrency
++   * aborts in a row before this one (consecutive_aborts_). The wait is
++   * skipped, and k is left alone, during reconnaissance and once quit_ is
++   * set; quit_ also ends a wait that has started. A user abort never waits
++   * and sets k back to 0, as a commit does.
+    */
+-  void abort();
++  void abort(bool is_user_abort = false);
+ 
+   void begin();
+ 
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index 7afe12d..3f3d3ba 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -81,6 +81,24 @@ namespace {
+ constexpr std::uint64_t kCanonicalLockWaitLimitUs = 5000;
+ constexpr std::uint64_t kOutOfOrderLockWaitLimitUs = 50;
+ 
++#if SILO_LOCAL_BACKOFF
++/// Design change C (docs/stage2_protocol.md 2): after its k-th concurrency
++/// abort in a row (k from 0) a worker waits a time drawn uniformly from
++/// [0, min(kBackoffMaxUs, kBackoffBaseUs * 2^k)] microseconds.
++constexpr std::uint64_t kBackoffBaseUs = 2;
++constexpr std::uint64_t kBackoffMaxUs = 256;
++/// Larger k do not change the wait; the cap only keeps the shift defined.
++constexpr std::uint32_t kBackoffMaxExponent = 10;
++
++/// One step of SplitMix64: advances `state` and returns the next value.
++std::uint64_t splitMix64(std::uint64_t& state) {
++  std::uint64_t z = (state += 0x9e3779b97f4a7c15ULL);
++  z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
++  z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
++  return z ^ (z >> 31);
++}
++#endif // SILO_LOCAL_BACKOFF
++
+ } // namespace
+ 
+ bool TxExecutor::isCanonicalLockWait(
+@@ -152,7 +170,7 @@ void TxExecutor::retire_insert(WriteElement<Tuple>& element) {
+   gc_records_.push_back({element.rcdptr_, removed.epoch});
+ }
+ 
+-void TxExecutor::abort() {
++void TxExecutor::abort(bool is_user_abort) {
+ #if SILO_EARLY_LOCK_HOT
+   // unlockWriteSet() leaves early locks alone, so whatever made the
+   // transaction abort (a later operation, a lock or validation failure in
+@@ -190,6 +208,36 @@ void TxExecutor::abort() {
+   result_->local_backoff_latency_ += rdtscp() - start;
+ #endif
+ #endif
++
++  // Design change C. Every lock was given up above: the early locks, and
++  // the locks of the uncommitted INSERTs in retire_insert().
++  if (is_user_abort) {
++    // The rollback the workload asked for is not a sign of contention.
++    consecutive_aborts_ = 0;
++    return;
++  }
++#if SILO_LOCAL_BACKOFF
++  if (reconnoitering_ || loadAcquire(quit_)) return;
++
++  const std::uint32_t k =
++      std::min<std::uint32_t>(consecutive_aborts_, kBackoffMaxExponent);
++  ++consecutive_aborts_;
++  const std::uint64_t cap_us =
++      std::min<std::uint64_t>(kBackoffMaxUs, kBackoffBaseUs << k);
++  const std::uint64_t max_cycles = cap_us * FLAGS_clocks_per_us;
++  // Uniform over [0, max_cycles]. max_cycles is far below 2^64, so the bias
++  // of the modulo is negligible.
++  const std::uint64_t wait_cycles =
++      splitMix64(backoff_rng_state_) % (max_cycles + 1);
++
++  const std::uint64_t backoff_start = rdtscp();
++  while (rdtscp() - backoff_start < wait_cycles && !loadAcquire(quit_)) {
++    _mm_pause();
++  }
++#if ADD_ANALYSIS
++  result_->local_backoff_latency_ += rdtscp() - backoff_start;
++#endif
++#endif // SILO_LOCAL_BACKOFF
+ }
+ 
+ void TxExecutor::begin() {
+@@ -1051,6 +1099,9 @@ void TxExecutor::writePhase() {
+   read_set_.clear();
+   write_set_.clear();
+   node_map_.clear();
++
++  // Design change C: a commit ends the run of consecutive aborts.
++  consecutive_aborts_ = 0;
+ }
+ 
+ #if CCBENCH_TRACE
+diff --git a/cc/silo/util.cc b/cc/silo/util.cc
+index 398c475..50d9789 100644
+--- a/cc/silo/util.cc
++++ b/cc/silo/util.cc
+@@ -168,6 +168,7 @@ void ShowOptParameters() {
+        << ": PARTITION_TABLE " << PARTITION_TABLE << ": PROCEDURE_SORT "
+        << PROCEDURE_SORT << ": SILO_EARLY_LOCK_HOT " << SILO_EARLY_LOCK_HOT
+        << ": SILO_EARLY_VALIDATION " << SILO_EARLY_VALIDATION
++       << ": SILO_LOCAL_BACKOFF " << SILO_LOCAL_BACKOFF
+        << ": SILO_READER_NO_WAIT " << SILO_READER_NO_WAIT
+        << ": SLEEP_READ_PHASE " << SLEEP_READ_PHASE
+        << ": VAL_SIZE " << VAL_SIZE << ": WAL " << WAL << ": CCBENCH_TRACE "
+diff --git a/cmake/Options.cmake b/cmake/Options.cmake
+index dea647a..9c4d25e 100644
+--- a/cmake/Options.cmake
++++ b/cmake/Options.cmake
+@@ -46,6 +46,7 @@ set(CCBENCH_PROCEDURE_SORT                0 CACHE STRING "silo")
+ set(CCBENCH_WAL                           0 CACHE STRING "silo")
+ set(CCBENCH_SILO_EARLY_LOCK_HOT 0 CACHE STRING "silo: early lock on hot row for hot-row writers (change A)")
+ set(CCBENCH_SILO_EARLY_VALIDATION 0 CACHE STRING "silo: midpoint early read validation (change D)")
++set(CCBENCH_SILO_LOCAL_BACKOFF 0 CACHE STRING "silo: thread-local jittered exponential backoff on concurrency abort (change C)")
+ set(CCBENCH_SILO_READER_NO_WAIT 0 CACHE STRING "silo: immediate abort on locked tuple during read/scan (change E)")
+ set(CCBENCH_TEMPERATURE_RESET_OPT         1 CACHE STRING "mocc")
+ set(CCBENCH_WORKER1_INSERT_DELAY_RPHASE   0 CACHE STRING "cicada")
+diff --git a/include/tpcc.hh b/include/tpcc.hh
+index e112e99..845377f 100644
+--- a/include/tpcc.hh
++++ b/include/tpcc.hh
+@@ -105,7 +105,14 @@ public:
+         tx.traceMarkUserAbort();
+       }
+ #endif
+-      tx.abort();
++      // An executor that tells a user rollback from a concurrency abort
++      // (Silo: no backoff, see TxExecutor::abort()) is told which one this
++      // is. The other protocols share this header and take no argument.
++      if constexpr (requires { tx.abort(true); }) {
++        tx.abort(true);
++      } else {
++        tx.abort();
++      }
+       return;
+     }
+ 
+-- 
+2.34.1
+

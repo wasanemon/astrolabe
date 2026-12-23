@@ -1,0 +1,380 @@
+From d9b05c461ef2fc4f290a395e79b9bea3a2e7fdd6 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 19:07:57 +0900
+Subject: [PATCH 11/16] Stage 2 S2-3b: Modifications B and E with two-tier
+ canonical lock-order deadlock guard
+
+---
+ cc/silo/CMakeLists.txt         |   1 +
+ cc/silo/include/transaction.hh | 120 +++++++++++++++++++++++++++++----
+ cc/silo/transaction.cc         | 101 ++++++++++++++++++++++++++-
+ cc/silo/util.cc                |   1 +
+ cmake/Options.cmake            |   1 +
+ 5 files changed, 211 insertions(+), 13 deletions(-)
+
+diff --git a/cc/silo/CMakeLists.txt b/cc/silo/CMakeLists.txt
+index 38601ce..d9284db 100644
+--- a/cc/silo/CMakeLists.txt
++++ b/cc/silo/CMakeLists.txt
+@@ -8,6 +8,7 @@ ccbench_add_protocol(silo
+     PROCEDURE_SORT=${CCBENCH_PROCEDURE_SORT}
+     SILO_EARLY_LOCK_HOT=${CCBENCH_SILO_EARLY_LOCK_HOT}
+     SILO_EARLY_VALIDATION=${CCBENCH_SILO_EARLY_VALIDATION}
++    SILO_READER_NO_WAIT=${CCBENCH_SILO_READER_NO_WAIT}
+     SLEEP_READ_PHASE=${CCBENCH_SLEEP_READ_PHASE}
+     WAL=${CCBENCH_WAL}
+     INSERT_READ_DELAY_MS=${CCBENCH_INSERT_READ_DELAY_MS}
+diff --git a/cc/silo/include/transaction.hh b/cc/silo/include/transaction.hh
+index f3f700d..edd45fc 100644
+--- a/cc/silo/include/transaction.hh
++++ b/cc/silo/include/transaction.hh
+@@ -77,6 +77,12 @@ public:
+   LogHeader latest_log_header_;
+ 
+   TransactionStatus status_;
++  /**
++   * How many lock waits this worker gave up because the wait reached its
++   * deadline (the two-tier wait rule, see isCanonicalLockWait()). Each one
++   * aborted the attempt. A diagnostic counter: it only ever grows.
++   */
++  uint64_t wait_timeout_aborts_ = 0;
+   size_t thid_;
+   /* lock_num_ ...
+    * the number of locks in local write set.
+@@ -154,8 +160,50 @@ public:
+ 
+   Status delete_record(Storage s, std::string_view key);
+ 
++  /**
++   * @brief Locks every row of write_set_ that is not an INSERT and not
++   * early-locked, in the order of write_set_ (validationPhase() sorts it).
++   *
++   * On failure it sets status_ to aborted and releases the locks it took.
++   * A row locked by another transaction fails at once when
++   * NO_WAIT_LOCKING_IN_VALIDATION is set. With
++   * NO_WAIT_LOCKING_IN_VALIDATION == 0 (design change B) it spins instead,
++   * up to the deadline of the two-tier wait rule (isCanonicalLockWait());
++   * reaching the deadline fails the same way and counts in
++   * wait_timeout_aborts_.
++   */
+   void lockWriteSet();
+ 
++  /**
++   * @brief Whether a wait for the lock of row `(target_s, target_key)` keeps
++   * the canonical lock order (docs/stage2_protocol.md 2.1, the two-tier
++   * wait rule shared by design change B and by SILO_READER_NO_WAIT == 0).
++   *
++   * The canonical order is the one of WriteElement::operator<: by storage,
++   * then by key. The answer is true iff every lock counted below is on a row
++   * strictly before the target:
++   *  - every early lock in early_locks_ (SILO_EARLY_LOCK_HOT == 1 only);
++   *  - every lock lockWriteSet() has taken so far, given as the write set
++   *    range `[locked_ws_begin, locked_ws_end)`: its entries that are
++   *    neither an INSERT nor early-locked. Pass an empty range (two
++   *    nullptr) outside of lockWriteSet().
++   * A transaction that holds none of these gets true.
++   *
++   * Waiters that all get true cannot wait for each other in a cycle through
++   * the counted locks: along such a cycle the targets would have to grow
++   * forever. A wait that gets false can be part of one. The lock of the
++   * transaction's own uncommitted INSERT is not counted, so true is not a
++   * proof that the wait ends: every wait has a deadline (5,000 us when
++   * true, 50 us when false), after which the attempt aborts.
++   *
++   * It walks early_locks_ and the given range, so call it only after the
++   * target was seen locked, never on the uncontended path.
++   */
++  [[nodiscard]] bool
++  isCanonicalLockWait(Storage target_s, std::string_view target_key,
++                      const WriteElement<Tuple>* locked_ws_begin,
++                      const WriteElement<Tuple>* locked_ws_end) const;
++
+   /**
+    * @brief Transaction read function.
+    * @param [in] key The key of key-value
+@@ -175,6 +223,23 @@ public:
+   Status read(Storage s, std::string_view key, TupleBody** body,
+               ReadIntent intent = ReadIntent::ReadOnly);
+ 
++  /**
++   * @brief The optimistic read of `tuple`, the row the index holds for
++   * `(s, key)`: on Status::OK the read set has a new entry at its back.
++   * read() and scan() call it for a row the transaction has neither read
++   * nor written.
++   *
++   * A row that another transaction has locked:
++   *  - an uncommitted INSERT (locked and absent) aborts at once;
++   *  - with SILO_READER_NO_WAIT == 1 (design change E) any other locked row
++   *    aborts at once too, with Status::ERROR_LOCK_FAILED;
++   *  - with SILO_READER_NO_WAIT == 0 it spins until the lock is free, up to
++   *    the deadline of the two-tier wait rule (isCanonicalLockWait(); the
++   *    locks this transaction holds here are its early locks). The deadline
++   *    covers the whole call. Reaching it aborts with
++   *    Status::ERROR_LOCK_FAILED and counts in wait_timeout_aborts_.
++   * Every abort sets status_ to aborted and adds nothing to the read set.
++   */
+   Status read_internal(Storage s, std::string_view key, Tuple* tuple);
+ 
+ #if SILO_EARLY_LOCK_HOT
+@@ -190,22 +255,25 @@ public:
+    * until the transaction commits or aborts.
+    *
+    * It never waits when NO_WAIT_LOCKING_IN_VALIDATION is set: if the row is
+-   * locked by another transaction, it sets status_ to aborted and returns a
+-   * non-OK status without holding the lock. With
+-   * NO_WAIT_LOCKING_IN_VALIDATION == 0 it spins until the lock is free.
+-   * In both modes it gives up the same way when the row is absent (deleted,
+-   * or an uncommitted INSERT) or when the benchmark is quitting.
++   * locked by another transaction, it sets status_ to aborted and returns
++   * Status::ERROR_LOCK_FAILED without holding the lock. With
++   * NO_WAIT_LOCKING_IN_VALIDATION == 0 (design change B) it spins until the
++   * lock is free, up to the deadline of the two-tier wait rule
++   * (isCanonicalLockWait()); reaching the deadline gives up the same way
++   * and counts in wait_timeout_aborts_. In both modes it also gives up,
++   * with another status, when the row is absent (deleted, or an uncommitted
++   * INSERT) or when the benchmark is quitting.
+    *
+    * The caller must end the transaction with commit() == true or abort();
+    * abort() is what releases the lock on every failure path.
+    *
+-   * Deadlock: an early lock is held for the rest of the transaction, a
+-   * transaction can hold several of them, and read_internal() spins while a
+-   * row is locked. Two transactions that each hold an early lock and then
+-   * read the row the other one locked wait for each other until quit_; so
+-   * do two transactions that wait for each other's early lock when
+-   * NO_WAIT_LOCKING_IN_VALIDATION == 0. Nothing in this function prevents
+-   * that.
++   * Deadlock: an early lock is held for the rest of the transaction and a
++   * transaction can hold several of them, in the order it reads the rows.
++   * So transactions can wait for each other's locks in a cycle, here, in
++   * lockWriteSet() and in read_internal(). No such wait lasts: each of
++   * these waits has a deadline of the two-tier wait rule, and a cycle
++   * through early locks and locks of lockWriteSet() always has a waiter
++   * with the short one.
+    */
+   Status read_early_lock_tuple(Storage s, std::string_view key, Tuple* tuple,
+                                TupleBody** body);
+@@ -301,6 +369,34 @@ public:
+ private:
+   void retire_insert(WriteElement<Tuple>& element);
+ 
++  /// One spin-wait for the lock of one row; see lockWaitExpired().
++  struct LockWait {
++    bool started_ = false;
++    /// rdtscp() when the wait started.
++    std::uint64_t start_ = 0;
++    /// The longest the wait may last, in TSC cycles.
++    std::uint64_t limit_cycles_ = 0;
++    std::uint32_t spins_ = 0;
++  };
++
++  /**
++   * @brief One step of a spin-wait for the lock of `(target_s, target_key)`:
++   * call it each time the row is seen locked, before pausing.
++   *
++   * The first call for `wait` starts the clock and fixes the deadline for
++   * the rest of the wait: 5,000 us if isCanonicalLockWait() holds for the
++   * same arguments, else 50 us. The locks the transaction holds must not
++   * change while `wait` is in use. The clock is then read once every 32
++   * calls.
++   *
++   * @return true iff the deadline has passed. The caller then gives up the
++   * wait: it counts it in wait_timeout_aborts_ and aborts the attempt.
++   */
++  [[nodiscard]] bool lockWaitExpired(LockWait& wait, Storage target_s,
++                                     std::string_view target_key,
++                                     const WriteElement<Tuple>* locked_ws_begin,
++                                     const WriteElement<Tuple>* locked_ws_end);
++
+ #if CCBENCH_TRACE
+   /// True iff a read or scan that completes now belongs to the trace: a
+   /// trace is recorded, this is not reconnaissance, and an attempt is open.
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index 136dcad..7afe12d 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -72,6 +72,60 @@ void bumpTupleTemperature(Tuple* tuple) {
+ } // namespace
+ #endif // SILO_EARLY_LOCK_HOT
+ 
++namespace {
++
++/// The two-tier wait rule (docs/stage2_protocol.md 2.1): how long a
++/// transaction may spin for a row lock, in microseconds. A wait that keeps
++/// the canonical lock order gets the first value, which is only a watchdog;
++/// any other wait can be part of a deadlock and gets the second.
++constexpr std::uint64_t kCanonicalLockWaitLimitUs = 5000;
++constexpr std::uint64_t kOutOfOrderLockWaitLimitUs = 50;
++
++} // namespace
++
++bool TxExecutor::isCanonicalLockWait(
++    Storage target_s, std::string_view target_key,
++    const WriteElement<Tuple>* locked_ws_begin,
++    const WriteElement<Tuple>* locked_ws_end) const {
++  // The order of WriteElement::operator<.
++  const auto precedes_target = [&](Storage storage, std::string_view key) {
++    if (storage != target_s) return storage < target_s;
++    return key < target_key;
++  };
++
++#if SILO_EARLY_LOCK_HOT
++  for (const EarlyLock& early : early_locks_) {
++    if (!precedes_target(early.storage_, early.key_)) return false;
++  }
++#endif
++  for (const WriteElement<Tuple>* we = locked_ws_begin; we != locked_ws_end;
++       ++we) {
++    // lockWriteSet() took no lock for these: an INSERT has had its own
++    // since insert(), and an early-locked row was checked above.
++    if (we->op_ == OpType::INSERT || we->early_locked_) continue;
++    if (!precedes_target(we->storage_, we->key_)) return false;
++  }
++  return true;
++}
++
++bool TxExecutor::lockWaitExpired(LockWait& wait, Storage target_s,
++                                 std::string_view target_key,
++                                 const WriteElement<Tuple>* locked_ws_begin,
++                                 const WriteElement<Tuple>* locked_ws_end) {
++  if (!wait.started_) {
++    const bool canonical = isCanonicalLockWait(target_s, target_key,
++                                               locked_ws_begin, locked_ws_end);
++    wait.limit_cycles_ = (canonical ? kCanonicalLockWaitLimitUs
++                                    : kOutOfOrderLockWaitLimitUs) *
++                         FLAGS_clocks_per_us;
++    wait.started_ = true;
++    wait.start_ = rdtscp();
++    return false;
++  }
++  return (++wait.spins_ & 31U) == 0 &&
++         rdtscp() - wait.start_ >= wait.limit_cycles_;
++}
++
+ void TxExecutor::gc_records() {
+   const auto r_epoch = __atomic_load_n(&ReclamationEpoch, __ATOMIC_ACQUIRE);
+ 
+@@ -279,6 +333,10 @@ void TxExecutor::lockWriteSet() {
+     // The row's temperature counts a lock conflict once per row, not once
+     // per spin of the loop below.
+     bool temp_bumped = false;
++#endif
++#if !NO_WAIT_LOCKING_IN_VALIDATION && !NO_WAIT_OF_TICTOC
++    // Design change B: the wait for this row's lock, if there is one.
++    LockWait wait;
+ #endif
+     expected.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
+     for (;;) {
+@@ -301,9 +359,20 @@ void TxExecutor::lockWriteSet() {
+ #elif NO_WAIT_OF_TICTOC
+         if (itr != write_set_.begin()) unlockWriteSet(itr);
+         goto retry;
+-#endif
++#else
++        // Design change B: wait for the lock, but not forever. The locks
++        // held now are the early locks and those taken above for
++        // [begin, itr).
++        if (lockWaitExpired(wait, itr->storage_, itr->key_, write_set_.data(),
++                            &*itr)) {
++          ++wait_timeout_aborts_;
++          this->status_ = TransactionStatus::aborted;
++          unlockWriteSet(itr);
++          return;
++        }
+         _mm_pause();
+         expected.obj_ = loadAcquire((*itr).rcdptr_->tidword_.obj_);
++#endif
+       } else {
+         desired = expected;
+         desired.lock = 1;
+@@ -393,6 +462,12 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+   std::uint64_t trace_version = 0;
+ #endif
+ 
++#if !SILO_READER_NO_WAIT
++  // All the waiting of this call, also when the row is locked again after
++  // the check in (e) failed.
++  LockWait wait;
++#endif
++
+   //(a) reads the TID word, spinning until the lock is clear
+ 
+   expected.obj_ = loadAcquire(tuple->tidword_.obj_);
+@@ -411,12 +486,25 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+         status_ = TransactionStatus::aborted;
+         return Status::ERROR_CONCURRENT_WRITE_OR_DELETE;
+       }
++#if SILO_READER_NO_WAIT
++      // Design change E: a reader never waits for a writer.
++      status_ = TransactionStatus::aborted;
++      return Status::ERROR_LOCK_FAILED;
++#else
+       if (loadAcquire(quit_)) {
+         status_ = TransactionStatus::aborted;
+         return Status::ERROR_PREEMPTIVE_ABORT;
+       }
++      // Wait for the lock, but not forever. No write lock is taken before
++      // commit, so the locks held now are the early locks.
++      if (lockWaitExpired(wait, s, key, nullptr, nullptr)) {
++        ++wait_timeout_aborts_;
++        status_ = TransactionStatus::aborted;
++        return Status::ERROR_LOCK_FAILED;
++      }
+       _mm_pause();
+       expected.obj_ = loadAcquire(tuple->tidword_.obj_);
++#endif
+     }
+ 
+     //(b) checks whether the record is the latest version
+@@ -466,6 +554,10 @@ Status TxExecutor::read_early_lock_tuple(Storage s, std::string_view key,
+   // The row's temperature counts a lock conflict once per call, not once
+   // per spin of the loop below.
+   bool temp_bumped = false;
++#if !NO_WAIT_LOCKING_IN_VALIDATION
++  // Design change B: the wait for this row's lock, if there is one.
++  LockWait wait;
++#endif
+   expected.obj_ = loadAcquire(tuple->tidword_.obj_);
+   for (;;) {
+     if (loadAcquire(quit_)) {
+@@ -486,6 +578,13 @@ Status TxExecutor::read_early_lock_tuple(Storage s, std::string_view key,
+       status_ = TransactionStatus::aborted;
+       return Status::ERROR_LOCK_FAILED;
+ #else
++      // Design change B: wait for the lock, but not forever. No write lock
++      // is taken before commit, so the locks held now are the early locks.
++      if (lockWaitExpired(wait, s, key, nullptr, nullptr)) {
++        ++wait_timeout_aborts_;
++        status_ = TransactionStatus::aborted;
++        return Status::ERROR_LOCK_FAILED;
++      }
+       _mm_pause();
+       expected.obj_ = loadAcquire(tuple->tidword_.obj_);
+       continue;
+diff --git a/cc/silo/util.cc b/cc/silo/util.cc
+index fda4b3e..398c475 100644
+--- a/cc/silo/util.cc
++++ b/cc/silo/util.cc
+@@ -168,6 +168,7 @@ void ShowOptParameters() {
+        << ": PARTITION_TABLE " << PARTITION_TABLE << ": PROCEDURE_SORT "
+        << PROCEDURE_SORT << ": SILO_EARLY_LOCK_HOT " << SILO_EARLY_LOCK_HOT
+        << ": SILO_EARLY_VALIDATION " << SILO_EARLY_VALIDATION
++       << ": SILO_READER_NO_WAIT " << SILO_READER_NO_WAIT
+        << ": SLEEP_READ_PHASE " << SLEEP_READ_PHASE
+        << ": VAL_SIZE " << VAL_SIZE << ": WAL " << WAL << ": CCBENCH_TRACE "
+        << CCBENCH_TRACE
+diff --git a/cmake/Options.cmake b/cmake/Options.cmake
+index 2d23ed3..dea647a 100644
+--- a/cmake/Options.cmake
++++ b/cmake/Options.cmake
+@@ -46,6 +46,7 @@ set(CCBENCH_PROCEDURE_SORT                0 CACHE STRING "silo")
+ set(CCBENCH_WAL                           0 CACHE STRING "silo")
+ set(CCBENCH_SILO_EARLY_LOCK_HOT 0 CACHE STRING "silo: early lock on hot row for hot-row writers (change A)")
+ set(CCBENCH_SILO_EARLY_VALIDATION 0 CACHE STRING "silo: midpoint early read validation (change D)")
++set(CCBENCH_SILO_READER_NO_WAIT 0 CACHE STRING "silo: immediate abort on locked tuple during read/scan (change E)")
+ set(CCBENCH_TEMPERATURE_RESET_OPT         1 CACHE STRING "mocc")
+ set(CCBENCH_WORKER1_INSERT_DELAY_RPHASE   0 CACHE STRING "cicada")
+ set(CCBENCH_SS2PL_DLR                     1 CACHE STRING "ss2pl: 0=timeout, 1=no-wait")
+-- 
+2.34.1
+

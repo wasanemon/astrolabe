@@ -1,0 +1,204 @@
+From 3ebad0c150914f9f4d6eaef0f55454c1a82527ea Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 07:03:19 +0900
+Subject: [PATCH 07/16] Step 15 prep: Support mid position (max_ope / 2) in
+ ycsb_hot_pos
+
+---
+ include/ycsb.hh | 80 +++++++++++++++++++++++++++++++++----------------
+ 1 file changed, 54 insertions(+), 26 deletions(-)
+
+diff --git a/include/ycsb.hh b/include/ycsb.hh
+index 950e7fc..05e503b 100644
+--- a/include/ycsb.hh
++++ b/include/ycsb.hh
+@@ -40,7 +40,8 @@ DEFINE_bool(ycsb_hot_workload, false,
+             "Enable hot/cold extended YCSB workload.");
+ DEFINE_uint64(ycsb_hot_num, 8, "Number of hot rows [0, ycsb_hot_num).");
+ DEFINE_string(ycsb_hot_pos, "head",
+-              "Position of the hot row operation: head or tail.");
++              "Position of the hot row operation in a transaction: head, mid, "
++              "or tail.");
+ DEFINE_uint64(ycsb_hot_ronly_ratio, 50,
+               "Percentage (0..100) of transactions that only read the hot "
+               "row.");
+@@ -156,6 +157,17 @@ inline static std::uint64_t ycsbUniformBelow(Xoroshiro128Plus& rnd,
+   return static_cast<std::uint64_t>(m >> 64);
+ }
+ 
++/**
++ * 0-based index of the hot row operation in a transaction of the hot/cold
++ * extended workload, from `FLAGS_ycsb_hot_pos`: 0 (head),
++ * FLAGS_ycsb_max_ope / 2 (mid) or FLAGS_ycsb_max_ope - 1 (tail).
++ */
++inline static std::size_t ycsbHotIndex() {
++  if (FLAGS_ycsb_hot_pos == "mid") return FLAGS_ycsb_max_ope / 2;
++  if (FLAGS_ycsb_hot_pos == "tail") return FLAGS_ycsb_max_ope - 1;
++  return 0; // head
++}
++
+ /**
+  * Procedure generator of the hot/cold extended workload
+  * (`FLAGS_ycsb_hot_workload`). The flags must have passed
+@@ -171,35 +183,41 @@ inline static std::uint64_t ycsbUniformBelow(Xoroshiro128Plus& rnd,
+  *     operation is independently READ or READ_MODIFY_WRITE with probability
+  *     1/2. Blind writes (Ope::WRITE) are never generated.
+  *
+- * The hot row operation is placed at pro[0] (head) or pro[K - 1] (tail).
++ * The hot row operation is placed at pro[0] (head), pro[K / 2] (mid) or
++ * pro[K - 1] (tail); ycsbHotIndex() gives that 0-based index.
+  * `pro` is never sorted, even under KEY_SORT, to keep that position.
+  *
+- * fillHotProcedure() rebuilds `pro` from the given hot row operation `hot`
+- * and K - 1 freshly drawn cold row operations.
++ * fillHotProcedure() rebuilds `pro` from the given hot row operation `hot`,
++ * placed at pro[hot_index] (0 <= hot_index < K), and K - 1 freshly drawn
++ * cold row operations. The cold row operations are drawn in the order of
++ * their positions, so the use of `rnd` does not depend on `hot_index`.
+  */
+ inline static void fillHotProcedure(std::vector<Procedure>& pro,
+                                     Xoroshiro128Plus& rnd, const Procedure hot,
+-                                    const bool hot_at_tail) {
++                                    const std::size_t hot_index) {
+   const std::uint64_t ope_num = FLAGS_ycsb_max_ope;
+   const std::uint64_t hot_num = FLAGS_ycsb_hot_num;
+   const std::uint64_t cold_num = FLAGS_ycsb_tuple_num - hot_num;
+   bool ronly_flag = hot.ope_ == Ope::READ;
+ 
+   pro.clear();
+-  if (!hot_at_tail) pro.push_back(hot);
+ 
+   // Sequential rejection sampling: the cold keys form a uniformly random
+   // ordered sample without replacement. The duplicate check is a linear
+   // scan (O(K^2) per transaction), which is cheap for the intended K
+-  // (up to a few tens of operations).
+-  const std::size_t cold_begin = pro.size();
+-  for (std::uint64_t i = 1; i < ope_num; ++i) {
++  // (up to a few tens of operations). The scan may include the hot row
++  // operation: its key is < hot_num, so it never equals a cold key.
++  for (std::uint64_t pos = 0; pos < ope_num; ++pos) {
++    if (pos == hot_index) {
++      pro.push_back(hot);
++      continue;
++    }
+     std::uint64_t key = 0;
+     bool duplicated = true;
+     while (duplicated) {
+       key = hot_num + ycsbUniformBelow(rnd, cold_num);
+       duplicated = false;
+-      for (std::size_t j = cold_begin; j < pro.size(); ++j) {
++      for (std::size_t j = 0; j < pro.size(); ++j) {
+         if (pro[j].key_ == key) {
+           duplicated = true;
+           break;
+@@ -215,28 +233,38 @@ inline static void fillHotProcedure(std::vector<Procedure>& pro,
+     }
+   }
+ 
+-  if (hot_at_tail) pro.push_back(hot);
+-
+   pro.front().ronly_ = ronly_flag;
+   pro.front().wonly_ = false; // every operation reads.
+ }
+ 
+ /**
+- * Draws a new transaction of the hot/cold extended workload into `pro`.
++ * Draws a new transaction of the hot/cold extended workload into `pro`,
++ * with the hot row operation at pro[hot_index].
+  *
+  * @return the transaction type (HotWrite / HotRead).
+  */
+ inline static TxType makeHotProcedure(std::vector<Procedure>& pro,
+                                       Xoroshiro128Plus& rnd,
+-                                      const bool hot_at_tail) {
++                                      const std::size_t hot_index) {
+   const std::uint64_t hot_key = ycsbUniformBelow(rnd, FLAGS_ycsb_hot_num);
+   const bool hot_ronly =
+       ycsbUniformBelow(rnd, 100) < FLAGS_ycsb_hot_ronly_ratio;
+   const Procedure hot(hot_ronly ? Ope::READ : Ope::READ_MODIFY_WRITE, hot_key);
+-  fillHotProcedure(pro, rnd, hot, hot_at_tail);
++  fillHotProcedure(pro, rnd, hot, hot_index);
+   return hot_ronly ? TxType::HotRead : TxType::HotWrite;
+ }
+ 
++/**
++ * Head/tail-only overload kept for callers that pass a `bool`: without it
++ * `true` would silently convert to hot_index == 1.
++ */
++inline static TxType makeHotProcedure(std::vector<Procedure>& pro,
++                                      Xoroshiro128Plus& rnd,
++                                      const bool hot_at_tail) {
++  const std::size_t hot_index = hot_at_tail ? FLAGS_ycsb_max_ope - 1 : 0;
++  return makeHotProcedure(pro, rnd, hot_index);
++}
++
+ /**
+  * Retry variant of `FLAGS_ycsb_hot_reroll_cold_on_abort`: keeps the hot row
+  * operation of `pro` (same key, operation, position, hence the same
+@@ -244,10 +272,9 @@ inline static TxType makeHotProcedure(std::vector<Procedure>& pro,
+  */
+ inline static void rerollColdProcedure(std::vector<Procedure>& pro,
+                                        Xoroshiro128Plus& rnd,
+-                                       const bool hot_at_tail) {
+-  const Procedure& old_hot = hot_at_tail ? pro.back() : pro.front();
+-  fillHotProcedure(pro, rnd, Procedure(old_hot.ope_, old_hot.key_),
+-                   hot_at_tail);
++                                       const std::size_t hot_index) {
++  const Procedure old_hot = pro[hot_index];
++  fillHotProcedure(pro, rnd, Procedure(old_hot.ope_, old_hot.key_), hot_index);
+ }
+ 
+ /**
+@@ -429,8 +456,8 @@ class YcsbWorkload {
+ public:
+   Xoroshiro128Plus rnd_;
+   FastZipf zipf_;
+-  // Cached `FLAGS_ycsb_hot_pos == "tail"` (hot/cold extended workload only).
+-  bool hot_at_tail_ = false;
++  // Cached `ycsbHotIndex()` (hot/cold extended workload only).
++  std::size_t hot_index_ = 0;
+   // Cached `FLAGS_ycsb_hot_workload && FLAGS_ycsb_record_attempt_timings`.
+   bool record_timings_ = false;
+ #if CCBENCH_TRACE
+@@ -442,7 +469,7 @@ public:
+     rnd_.init();
+     FastZipf zipf(&rnd_, FLAGS_ycsb_zipf_skew, FLAGS_ycsb_tuple_num);
+     zipf_ = zipf;
+-    hot_at_tail_ = FLAGS_ycsb_hot_workload && FLAGS_ycsb_hot_pos == "tail";
++    hot_index_ = FLAGS_ycsb_hot_workload ? ycsbHotIndex() : 0;
+     record_timings_ =
+         FLAGS_ycsb_hot_workload && FLAGS_ycsb_record_attempt_timings;
+     if (record_timings_ && YcsbAttemptTimings.empty()) {
+@@ -490,8 +517,9 @@ public:
+            << endl;
+       ERR;
+     }
+-    if (FLAGS_ycsb_hot_pos != "head" && FLAGS_ycsb_hot_pos != "tail") {
+-      cout << "FLAGS_ycsb_hot_pos must be head or tail." << endl;
++    if (FLAGS_ycsb_hot_pos != "head" && FLAGS_ycsb_hot_pos != "mid" &&
++        FLAGS_ycsb_hot_pos != "tail") {
++      cout << "FLAGS_ycsb_hot_pos must be head, mid, or tail." << endl;
+       ERR;
+     }
+     if (FLAGS_ycsb_hot_ronly_ratio > 100) {
+@@ -537,7 +565,7 @@ public:
+   /// (`FLAGS_ycsb_hot_reroll_cold_on_abort`).
+   template <typename TxExecutor>
+   void rerollCold(TxExecutor& tx) {
+-    rerollColdProcedure(tx.pro_set_, rnd_, hot_at_tail_);
++    rerollColdProcedure(tx.pro_set_, rnd_, hot_index_);
+     tx.is_ronly_ = tx.pro_set_.front().ronly_;
+   }
+ 
+@@ -565,7 +593,7 @@ public:
+     uint64_t start = rdtscp();
+ #endif
+     const std::uint32_t tx_type =
+-        get_tx_type(makeHotProcedure(tx.pro_set_, rnd_, hot_at_tail_));
++        get_tx_type(makeHotProcedure(tx.pro_set_, rnd_, hot_index_));
+ #if ADD_ANALYSIS
+     tx.result_->local_make_procedure_latency_ += rdtscp() - start;
+ #endif
+-- 
+2.34.1
+

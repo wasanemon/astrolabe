@@ -1,0 +1,422 @@
+From 596f710370cc15d37fe29f010ad7e97a6c6e732e Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 00:12:53 +0900
+Subject: [PATCH 01/16] Step 2: Add toggleable hot/cold YCSB workload and fix
+ WAL buffer bound for VAL_SIZE=8
+
+---
+ cc/silo/transaction.cc |  10 +-
+ cc/silo/ycsb_silo.cc   |  11 +-
+ include/ycsb.hh        | 285 +++++++++++++++++++++++++++++++++++++++++
+ 3 files changed, 304 insertions(+), 2 deletions(-)
+
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index 801cb45..dd11769 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -472,8 +472,16 @@ bool TxExecutor::validationPhase() { // Validation Phase
+ }
+ 
+ void TxExecutor::wal(std::uint64_t ctid) {
++  // LogRecord copies exactly VAL_SIZE bytes from the pointer it is given, so
++  // the placeholder payload must live in a buffer at least that large (the
++  // bare "FIXME" literal is only 6 bytes and is over-read when VAL_SIZE > 6).
++  char dummy_val[VAL_SIZE] = {};
++  static constexpr char kPlaceholder[] = "FIXME";
++  memcpy(dummy_val, kPlaceholder,
++         std::min(sizeof(dummy_val), sizeof(kPlaceholder)));
++
+   for (auto itr = write_set_.begin(); itr != write_set_.end(); ++itr) {
+-    LogRecord log(ctid, (*itr).key_, (char*) "FIXME"); // TODO: logging
++    LogRecord log(ctid, (*itr).key_, dummy_val); // TODO: logging
+     log_set_.emplace_back(log);
+     latest_log_header_.chkSum_ += log.computeChkSum();
+     ++latest_log_header_.logRecNum_;
+diff --git a/cc/silo/ycsb_silo.cc b/cc/silo/ycsb_silo.cc
+index 2bb75ce..e40ea23 100644
+--- a/cc/silo/ycsb_silo.cc
++++ b/cc/silo/ycsb_silo.cc
+@@ -30,8 +30,17 @@ int main(int argc, char* argv[]) try {
+ 
+   initResult(TotalThreadNum);
+ 
++  // The hot/cold extended workload reports commits / aborts separately for
++  // the transactions that write the hot row and those that only read it.
++  ccbench::RunnerOptions opts{};
++  if (FLAGS_ycsb_hot_workload) {
++    set_tx_name(TxType::HotWrite, "HotWrite");
++    set_tx_name(TxType::HotRead, "HotRead");
++    opts.display_per_tx = true;
++  }
++
+   ccbench::run<TxExecutor, TransactionStatus, YcsbWorkload>(
+-      TotalThreadNum, ccbench::RunnerOptions{},
++      TotalThreadNum, opts,
+       // make_tx: silo-style, backoff is built into the executor when
+       // BACK_OFF is defined; the runner-supplied `Backoff&` is unused.
+       [](size_t thid, const bool& quit, Backoff& /*unused*/) {
+diff --git a/include/ycsb.hh b/include/ycsb.hh
+index c809adb..a4c773a 100644
+--- a/include/ycsb.hh
++++ b/include/ycsb.hh
+@@ -1,5 +1,9 @@
+ #pragma once
+ 
++#include <cstddef>
++#include <cstdint>
++#include <cstring>
++#include <string>
+ #include <thread>
+ #include <vector>
+ 
+@@ -9,6 +13,7 @@
+ #include "procedure.hh"
+ #include "random.hh"
+ #include "result.hh"
++#include "status.hh"
+ #include "tuple_body.hh"
+ #include "util.hh"
+ #include "workload.hh"
+@@ -24,12 +29,24 @@ DEFINE_uint64(ycsb_max_ope, 10,
+ DEFINE_uint64(ycsb_rratio, 50, "read ratio of single transaction.");
+ DEFINE_uint64(ycsb_tuple_num, 1000000, "Total number of records.");
+ DEFINE_double(ycsb_zipf_skew, 0, "zipf skew. 0 ~ 0.999...");
++DEFINE_bool(ycsb_hot_workload, false,
++            "Enable hot/cold extended YCSB workload.");
++DEFINE_uint64(ycsb_hot_num, 8, "Number of hot rows [0, ycsb_hot_num).");
++DEFINE_string(ycsb_hot_pos, "head",
++              "Position of the hot row operation: head or tail.");
++DEFINE_uint64(ycsb_hot_ronly_ratio, 50,
++              "Percentage (0..100) of transactions that only read the hot "
++              "row.");
+ #else
+ DECLARE_bool(ycsb_rmw);
+ DECLARE_uint64(ycsb_max_ope);
+ DECLARE_uint64(ycsb_rratio);
+ DECLARE_uint64(ycsb_tuple_num);
+ DECLARE_double(ycsb_zipf_skew);
++DECLARE_bool(ycsb_hot_workload);
++DECLARE_uint64(ycsb_hot_num);
++DECLARE_string(ycsb_hot_pos);
++DECLARE_uint64(ycsb_hot_ronly_ratio);
+ #endif
+ 
+ enum class Storage : std::uint32_t {
+@@ -37,6 +54,15 @@ enum class Storage : std::uint32_t {
+   Size,
+ };
+ 
++// Transaction types of the hot/cold extended workload
++// (`FLAGS_ycsb_hot_workload`). The values index
++// `Result::local_{commit,abort}_counts_per_tx_`; the plain YCSB workload
++// does not use them.
++enum class TxType : std::uint32_t {
++  HotWrite = 1, // the hot row operation is READ_MODIFY_WRITE.
++  HotRead = 2,  // the hot row operation is READ.
++};
++
+ struct YCSB {
+   alignas(CACHE_LINE_SIZE) std::uint64_t id_;
+   char val_[VAL_SIZE];
+@@ -83,19 +109,268 @@ inline static void makeProcedure(std::vector<Procedure>& pro,
+ #endif // KEY_SORT
+ }
+ 
++/**
++ * Uniform random integer in [0, n) without modulo bias (n must be >= 1).
++ *
++ * Lemire's multiply-shift method with rejection. It consumes the high bits
++ * of the generator, which also avoids the weak low bits of xoroshiro128+.
++ */
++inline static std::uint64_t ycsbUniformBelow(Xoroshiro128Plus& rnd,
++                                             std::uint64_t n) {
++  __uint128_t m = static_cast<__uint128_t>(rnd.next()) * n;
++  if (static_cast<std::uint64_t>(m) < n) {
++    const std::uint64_t threshold = (std::uint64_t{0} - n) % n; // 2^64 mod n
++    while (static_cast<std::uint64_t>(m) < threshold) {
++      m = static_cast<__uint128_t>(rnd.next()) * n;
++    }
++  }
++  return static_cast<std::uint64_t>(m >> 64);
++}
++
++/**
++ * Procedure generator of the hot/cold extended workload
++ * (`FLAGS_ycsb_hot_workload`). The flags must have passed
++ * `YcsbWorkload::validateHotWorkloadParameter()`.
++ *
++ * One transaction consists of K = FLAGS_ycsb_max_ope operations on K
++ * distinct keys:
++ *   - one hot row operation: the key is uniform in [0, FLAGS_ycsb_hot_num).
++ *     It is READ with probability FLAGS_ycsb_hot_ronly_ratio % (HotRead),
++ *     READ_MODIFY_WRITE otherwise (HotWrite);
++ *   - K - 1 cold row operations: the keys are drawn uniformly without
++ *     replacement from [FLAGS_ycsb_hot_num, FLAGS_ycsb_tuple_num), and each
++ *     operation is independently READ or READ_MODIFY_WRITE with probability
++ *     1/2. Blind writes (Ope::WRITE) are never generated.
++ *
++ * The hot row operation is placed at pro[0] (head) or pro[K - 1] (tail).
++ * `pro` is never sorted, even under KEY_SORT, to keep that position.
++ *
++ * @return the transaction type (HotWrite / HotRead).
++ */
++inline static TxType makeHotProcedure(std::vector<Procedure>& pro,
++                                      Xoroshiro128Plus& rnd,
++                                      const bool hot_at_tail) {
++  const std::uint64_t ope_num = FLAGS_ycsb_max_ope;
++  const std::uint64_t hot_num = FLAGS_ycsb_hot_num;
++  const std::uint64_t cold_num = FLAGS_ycsb_tuple_num - hot_num;
++
++  const std::uint64_t hot_key = ycsbUniformBelow(rnd, hot_num);
++  const bool hot_ronly =
++      ycsbUniformBelow(rnd, 100) < FLAGS_ycsb_hot_ronly_ratio;
++  const Procedure hot(hot_ronly ? Ope::READ : Ope::READ_MODIFY_WRITE, hot_key);
++  bool ronly_flag = hot_ronly;
++
++  pro.clear();
++  if (!hot_at_tail) pro.push_back(hot);
++
++  // Sequential rejection sampling: the cold keys form a uniformly random
++  // ordered sample without replacement. The duplicate check is a linear
++  // scan (O(K^2) per transaction), which is cheap for the intended K
++  // (up to a few tens of operations).
++  const std::size_t cold_begin = pro.size();
++  for (std::uint64_t i = 1; i < ope_num; ++i) {
++    std::uint64_t key = 0;
++    bool duplicated = true;
++    while (duplicated) {
++      key = hot_num + ycsbUniformBelow(rnd, cold_num);
++      duplicated = false;
++      for (std::size_t j = cold_begin; j < pro.size(); ++j) {
++        if (pro[j].key_ == key) {
++          duplicated = true;
++          break;
++        }
++      }
++    }
++    // One independent fair bit per operation (the top bit of the output).
++    if ((rnd.next() >> 63) != 0) {
++      pro.emplace_back(Ope::READ, key);
++    } else {
++      ronly_flag = false;
++      pro.emplace_back(Ope::READ_MODIFY_WRITE, key);
++    }
++  }
++
++  if (hot_at_tail) pro.push_back(hot);
++
++  pro.front().ronly_ = ronly_flag;
++  pro.front().wonly_ = false; // every operation reads.
++
++  return hot_ronly ? TxType::HotRead : TxType::HotWrite;
++}
++
++/**
++ * Value update of READ_MODIFY_WRITE in the hot/cold extended workload:
++ * treat the leading bytes of the value as a counter and increment it, so
++ * a lost update is observable in the stored data. The remaining bytes are
++ * carried over unchanged.
++ */
++template <std::size_t N>
++inline void ycsbIncrementValue(char (&dst)[N], const char (&src)[N]) {
++  if constexpr (N >= sizeof(std::uint64_t)) {
++    std::uint64_t counter = 0;
++    std::memcpy(&counter, src, sizeof(counter));
++    ++counter;
++    std::memcpy(dst, &counter, sizeof(counter));
++    if constexpr (N > sizeof(std::uint64_t)) {
++      std::memcpy(dst + sizeof(counter), src + sizeof(counter),
++                  N - sizeof(counter));
++    }
++  } else if constexpr (N >= sizeof(std::uint32_t)) {
++    std::uint32_t counter = 0;
++    std::memcpy(&counter, src, sizeof(counter));
++    ++counter;
++    std::memcpy(dst, &counter, sizeof(counter));
++    if constexpr (N > sizeof(std::uint32_t)) {
++      std::memcpy(dst + sizeof(counter), src + sizeof(counter),
++                  N - sizeof(counter));
++    }
++  } else {
++    std::memcpy(dst, src, N);
++  }
++}
++
+ class YcsbWorkload {
+ public:
+   Xoroshiro128Plus rnd_;
+   FastZipf zipf_;
++  // Cached `FLAGS_ycsb_hot_pos == "tail"` (hot/cold extended workload only).
++  bool hot_at_tail_ = false;
+ 
+   YcsbWorkload() {
+     rnd_.init();
+     FastZipf zipf(&rnd_, FLAGS_ycsb_zipf_skew, FLAGS_ycsb_tuple_num);
+     zipf_ = zipf;
++    hot_at_tail_ = FLAGS_ycsb_hot_workload && FLAGS_ycsb_hot_pos == "tail";
++  }
++
++  /**
++   * Checks the flags of the hot/cold extended workload and terminates the
++   * process if they are inconsistent. No-op when the workload is disabled.
++   * Called from makeDB(), i.e. before any worker is constructed.
++   */
++  static void validateHotWorkloadParameter() {
++    if (!FLAGS_ycsb_hot_workload) return;
++
++    if (FLAGS_ycsb_max_ope < 1) {
++      cout << "FLAGS_ycsb_max_ope must be >= 1 when ycsb_hot_workload is "
++              "enabled."
++           << endl;
++      ERR;
++    }
++    if (FLAGS_ycsb_hot_num < 1) {
++      cout << "FLAGS_ycsb_hot_num must be >= 1." << endl;
++      ERR;
++    }
++    // hot_num + (max_ope - 1) <= tuple_num, written without overflow.
++    const std::uint64_t cold_ope_num = FLAGS_ycsb_max_ope - 1;
++    if (cold_ope_num > FLAGS_ycsb_tuple_num ||
++        FLAGS_ycsb_hot_num > FLAGS_ycsb_tuple_num - cold_ope_num) {
++      cout << "FLAGS_ycsb_hot_num + (FLAGS_ycsb_max_ope - 1) must be <= "
++              "FLAGS_ycsb_tuple_num to choose distinct cold rows."
++           << endl;
++      ERR;
++    }
++    if (FLAGS_ycsb_hot_pos != "head" && FLAGS_ycsb_hot_pos != "tail") {
++      cout << "FLAGS_ycsb_hot_pos must be head or tail." << endl;
++      ERR;
++    }
++    if (FLAGS_ycsb_hot_ronly_ratio > 100) {
++      cout << "FLAGS_ycsb_hot_ronly_ratio must be 0 ~ 100." << endl;
++      ERR;
++    }
++  }
++
++  /**
++   * One transaction of the hot/cold extended workload
++   * (`FLAGS_ycsb_hot_workload`).
++   *
++   * Unlike run(), an aborted transaction is retried with the very same
++   * `tx.pro_set_` (same keys, operations, order and transaction type)
++   * until it commits; only the benchmark quit signal ends the retry.
++   * Commits and aborts are also counted per transaction type.
++   */
++  template <typename TxExecutor, typename TransactionStatus>
++  void runHot(TxExecutor& tx) {
++#if ADD_ANALYSIS
++    uint64_t start = rdtscp();
++#endif
++    const std::uint32_t tx_type =
++        get_tx_type(makeHotProcedure(tx.pro_set_, rnd_, hot_at_tail_));
++#if ADD_ANALYSIS
++    tx.result_->local_make_procedure_latency_ += rdtscp() - start;
++#endif
++    tx.is_ronly_ = tx.pro_set_.front().ronly_;
++
++    for (;;) {
++      if (tx.isLeader()) { tx.leaderWork(); }
++
++      if (loadAcquire(tx.quit_)) return;
++
++      tx.begin();
++      SimpleKey<8> key[tx.pro_set_.size()];
++      HeapObject obj[tx.pro_set_.size()];
++      bool aborted = false;
++      uint64_t i = 0;
++      for (auto& pro : tx.pro_set_) {
++        YCSB::CreateKey(pro.key_, key[i].ptr());
++        TupleBody* body = nullptr;
++        Status stat = tx.read(Storage::YCSB, key[i].view(), &body);
++        if (tx.status_ == TransactionStatus::aborted || stat != Status::OK) {
++          aborted = true;
++          break;
++        }
++        YCSB& old_tuple = body->get_value().cast_to<YCSB>();
++        if (pro.ope_ == Ope::READ) {
++          // Touch the value so the read is not optimized away.
++          [[maybe_unused]] YCSB& t = old_tuple;
++        } else if (pro.ope_ == Ope::READ_MODIFY_WRITE) {
++          obj[i].template allocate<YCSB>();
++          YCSB& new_tuple = obj[i].ref();
++          new_tuple.id_ = old_tuple.id_;
++          ycsbIncrementValue(new_tuple.val_, old_tuple.val_);
++          stat = tx.update(Storage::YCSB, key[i].view(),
++                           TupleBody(key[i].view(), std::move(obj[i])));
++          if (tx.status_ == TransactionStatus::aborted || stat != Status::OK) {
++            aborted = true;
++            break;
++          }
++        } else {
++          ERR;
++        }
++        i++;
++      }
++
++      if (aborted) {
++        tx.abort();
++        ++tx.result_->local_abort_counts_;
++        ++tx.result_->local_abort_counts_per_tx_[tx_type];
++#if ADD_ANALYSIS
++        ++tx.result_->local_early_aborts_;
++#endif
++        continue;
++      }
++
++      if (!tx.commit()) {
++        tx.abort();
++        ++tx.result_->local_abort_counts_;
++        ++tx.result_->local_abort_counts_per_tx_[tx_type];
++        continue;
++      }
++      storeRelease(tx.result_->local_commit_counts_,
++                   loadAcquire(tx.result_->local_commit_counts_) + 1);
++      ++tx.result_->local_commit_counts_per_tx_[tx_type];
++
++      return;
++    }
+   }
+ 
+   template <typename TxExecutor, typename TransactionStatus>
+   void run(TxExecutor& tx) {
++    if (FLAGS_ycsb_hot_workload) {
++      runHot<TxExecutor, TransactionStatus>(tx);
++      return;
++    }
++
+ #if ADD_ANALYSIS
+     uint64_t start = rdtscp();
+ #endif
+@@ -183,6 +458,7 @@ public:
+       obj.allocate<YCSB>();
+       YCSB& ycsb_tuple = obj.ref();
+       ycsb_tuple.id_ = i;
++      std::memset(ycsb_tuple.val_, 0, VAL_SIZE);
+       Tuple* tmp = new Tuple();
+       tmp->init(thid, TupleBody(key.view(), std::move(obj)), p);
+       Masstrees[get_storage(Storage::YCSB)].insert_value(key.view(), tmp);
+@@ -193,6 +469,8 @@ public:
+ 
+   template <typename Tuple, typename Param>
+   static void makeDB(Param* p) {
++    validateHotWorkloadParameter();
++
+     size_t maxthread = decideParallelBuildNumber(FLAGS_ycsb_tuple_num);
+ 
+     std::vector<std::thread> thv;
+@@ -209,5 +487,12 @@ public:
+     cout << "#FLAGS_ycsb_rratio:\t" << FLAGS_ycsb_rratio << endl;
+     cout << "#FLAGS_ycsb_tuple_num:\t" << FLAGS_ycsb_tuple_num << endl;
+     cout << "#FLAGS_ycsb_zipf_skew:\t" << FLAGS_ycsb_zipf_skew << endl;
++    if (FLAGS_ycsb_hot_workload) {
++      cout << "#FLAGS_ycsb_hot_workload:\t" << FLAGS_ycsb_hot_workload << endl;
++      cout << "#FLAGS_ycsb_hot_num:\t" << FLAGS_ycsb_hot_num << endl;
++      cout << "#FLAGS_ycsb_hot_pos:\t" << FLAGS_ycsb_hot_pos << endl;
++      cout << "#FLAGS_ycsb_hot_ronly_ratio:\t" << FLAGS_ycsb_hot_ronly_ratio
++           << endl;
++    }
+   }
+ };
+-- 
+2.34.1
+

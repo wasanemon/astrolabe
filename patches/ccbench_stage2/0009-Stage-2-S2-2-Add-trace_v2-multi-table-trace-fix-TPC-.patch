@@ -1,0 +1,1276 @@
+From 5298f253032780ca2d0fe3d0fca261db9cdc1473 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 18:23:31 +0900
+Subject: [PATCH 09/16] Stage 2 S2-2: Add trace_v2 multi-table trace & fix
+ TPC-C D_NEXT_O_ID and NewOrder init bugs
+
+---
+ cc/silo/bomb_silo.cc               |  16 +
+ cc/silo/include/silo_op_element.hh |   9 +
+ cc/silo/include/silo_trace_v2.hh   | 503 +++++++++++++++++++++++++++++
+ cc/silo/include/transaction.hh     |  59 ++++
+ cc/silo/include/tuple.hh           |  17 +
+ cc/silo/tpcc_silo.cc               | 176 ++++++++++
+ cc/silo/transaction.cc             | 144 +++++++++
+ cc/silo/ycsb_silo.cc               |  26 ++
+ include/tpcc.hh                    |   7 +
+ include/tpcc/tpcc_initializer.hh   |   6 +-
+ include/tpcc/tpcc_tx_neworder.hh   |  10 +-
+ 11 files changed, 969 insertions(+), 4 deletions(-)
+ create mode 100644 cc/silo/include/silo_trace_v2.hh
+
+diff --git a/cc/silo/bomb_silo.cc b/cc/silo/bomb_silo.cc
+index 02b7c69..f92eb04 100644
+--- a/cc/silo/bomb_silo.cc
++++ b/cc/silo/bomb_silo.cc
+@@ -27,6 +27,14 @@ int main(int argc, char* argv[]) try {
+   chkArg();
+   BombWorkload<Tuple, void>::displayWorkloadParameter();
+   BombWorkload<Tuple, void>::makeDB(nullptr);
++#if CCBENCH_TRACE
++  // trace_v2 (include/silo_trace_v2.hh): one trace buffer per worker, and
++  // init_db.tsv from the loaded database. No payload counter: every
++  // `val_u64` is 0.
++  if (!FLAGS_trace_dir.empty()) {
++    siloTraceInit(BombWorkload<Tuple, void>::getTableNum(), nullptr);
++  }
++#endif
+ 
+   initResult(TotalThreadNum);
+ 
+@@ -60,5 +68,13 @@ int main(int argc, char* argv[]) try {
+       },
+       &BombWorkload<Tuple, void>::request_dispatcher);
+ 
++#if CCBENCH_TRACE
++  // All workers have joined: dump the trace for
++  // checker/check_trace_multitable.
++  if (!FLAGS_trace_dir.empty()) {
++    siloTraceWrite("bomb", BombWorkload<Tuple, void>::getTableNum(), false);
++  }
++#endif
++
+   return 0;
+ } catch (const bad_alloc&) { ERR; }
+diff --git a/cc/silo/include/silo_op_element.hh b/cc/silo/include/silo_op_element.hh
+index 10c72b9..fe9d40e 100644
+--- a/cc/silo/include/silo_op_element.hh
++++ b/cc/silo/include/silo_op_element.hh
+@@ -9,6 +9,15 @@ class ReadElement : public OpElement<T> {
+ public:
+   using OpElement<T>::OpElement;
+   TupleBody body_;
++#if CCBENCH_TRACE
++  // What this read observed, for the execution trace (silo_trace_v2.hh):
++  // the version of the row (see Tuple::trace_writer_id_ / trace_version_)
++  // and the checker's `val_u64` of the value that was copied into `body_`.
++  // All 0 while no trace is recorded.
++  std::uint64_t trace_writer_id_ = 0;
++  std::uint64_t trace_version_ = 0;
++  std::uint64_t trace_val_ = 0;
++#endif
+ 
+   ReadElement(Storage s, std::string_view key, T* rcdptr, char* val,
+               Tidword tidword)
+diff --git a/cc/silo/include/silo_trace_v2.hh b/cc/silo/include/silo_trace_v2.hh
+new file mode 100644
+index 0000000..b8afa86
+--- /dev/null
++++ b/cc/silo/include/silo_trace_v2.hh
+@@ -0,0 +1,503 @@
++#pragma once
++
++/**
++ * @file silo_trace_v2.hh
++ * @brief Multi-table execution trace (`format=trace_v2`) of Silo for the
++ *        external checker (checker/check_trace_multitable).
++ *
++ * Compile-time switch `CCBENCH_TRACE`, 0 by default (see
++ * cmake/Options.cmake). The whole body of this file sits inside
++ * `#if CCBENCH_TRACE`, so a measurement build (CCBENCH_TRACE=0) carries no
++ * trace field, branch, flag or I/O code. In a trace build the trace is
++ * recorded only when `-trace_dir=<dir>` is non-empty.
++ *
++ * The trace is a record of what one execution read and wrote; the checker
++ * inspects that record. It is evidence about that execution, not a proof
++ * that the protocol is serializable.
++ *
++ * The file formats are fixed by the checker; do not change them without
++ * changing the checker.
++ */
++
++#if CCBENCH_TRACE
++
++#include <array>
++#include <charconv>
++#include <cstddef>
++#include <cstdint>
++#include <filesystem>
++#include <fstream>
++#include <functional>
++#include <iostream>
++#include <mutex>
++#include <string>
++#include <string_view>
++#include <system_error>
++#include <unordered_map>
++#include <utility>
++#include <vector>
++
++#include "common.hh"
++#include "tuple.hh"
++
++#include "../../../include/cache_line_size.hh"
++#include "../../../include/debug.hh"
++#include "../../../include/masstree_wrapper.hh"
++#include "../../../include/tuple_body.hh"
++#include "../../../include/workload.hh"
++
++#ifdef GLOBAL_VALUE_DEFINE
++DEFINE_string(trace_dir, "",
++              "Directory path to write trace_v2 execution trace TSV files "
++              "when non-empty.");
++#else
++DECLARE_string(trace_dir);
++#endif
++
++/**
++ * Extracts the checker's `val_u64` of a row from its payload. `storage` is
++ * `get_storage(Storage)`. The default returns 0 for every row; a workload
++ * whose payload carries a counter registers its own function with
++ * siloTraceInit().
++ */
++using SiloTraceExtractValFn = std::uint64_t (*)(std::uint32_t storage,
++                                                const TupleBody& body);
++
++inline std::uint64_t
++siloTraceExtractValZero([[maybe_unused]] std::uint32_t storage,
++                        [[maybe_unused]] const TupleBody& body) {
++  return 0;
++}
++
++/// The registered payload extractor. Written once by siloTraceInit()
++/// before the workers start, only read afterwards.
++inline SiloTraceExtractValFn SiloTraceExtractVal = siloTraceExtractValZero;
++
++/// Appends the decimal text of `v` to `out`.
++inline void siloTraceAppendU64(std::string& out, std::uint64_t v) {
++  char digits[20]; // the largest uint64_t has 20 decimal digits.
++  const auto res = std::to_chars(digits, digits + sizeof(digits), v);
++  out.append(digits, res.ptr);
++}
++
++/// Appends the decimal text of `v` to `out`.
++inline void siloTraceAppendI64(std::string& out, std::int64_t v) {
++  char digits[20]; // sign and 19 decimal digits.
++  const auto res = std::to_chars(digits, digits + sizeof(digits), v);
++  out.append(digits, res.ptr);
++}
++
++/// Appends the raw bytes of `key` to `out` as lowercase hex, two characters
++/// per byte.
++inline void siloTraceAppendHex(std::string& out, std::string_view key) {
++  static constexpr char kHex[] = "0123456789abcdef";
++  for (const char c : key) {
++    const auto b = static_cast<unsigned char>(c);
++    out.push_back(kHex[b >> 4]);
++    out.push_back(kHex[b & 0x0f]);
++  }
++}
++
++/// Like siloTraceAppendHex(), but an empty key (an unbounded scan endpoint)
++/// is written as "-".
++inline void siloTraceAppendHexOrDash(std::string& out, std::string_view key) {
++  if (key.empty()) {
++    out.push_back('-');
++  } else {
++    siloTraceAppendHex(out, key);
++  }
++}
++
++/**
++ * Trace buffer owned by one worker thread. A worker only appends to its own
++ * buffer while the benchmark runs; the files are written after every worker
++ * has joined. Cache-line aligned so that neighbouring threads' buffers do
++ * not false-share.
++ *
++ * An attempt is one `TxExecutor::begin()` up to its `abort()` or
++ * `writePhase()`. The `OP` / `SCAN` lines of an attempt are formatted when
++ * they happen and kept in `text_`; an attempt becomes part of the trace
++ * only when it is closed. The lines of an attempt that was never closed
++ * (the worker stopped on the benchmark quit signal, or `begin()` was called
++ * again) are dropped.
++ */
++struct alignas(CACHE_LINE_SIZE) SiloTraceBuffer {
++  /// One closed attempt. Its lines are `text_[previous text_end_, text_end_)`.
++  struct Attempt {
++    std::uint64_t attempt_id_;
++    std::uint64_t text_end_;
++    std::uint32_t record_count_;
++    char status_; // 'C' = committed, 'A' = aborted, 'U' = user rollback.
++  };
++
++  std::vector<Attempt> attempts_;
++  // Lines of every closed attempt in `attempts_` order, followed by the
++  // lines of the open attempt, if any.
++  std::string text_;
++  // Size of `text_` up to the end of the last closed attempt.
++  std::size_t closed_text_size_ = 0;
++  // Thread-local attempt sequence number (1, 2, 3, ...).
++  std::uint64_t local_seq_ = 0;
++  // Id of the open attempt; 0 while no attempt is open.
++  std::uint64_t open_attempt_id_ = 0;
++  std::uint32_t open_record_count_ = 0;
++  // The open attempt ends with the intentional rollback of the workload
++  // (TPC-C 2.4.1.4), so its abort is reported as 'U' rather than 'A'.
++  bool open_user_abort_ = false;
++
++  [[nodiscard]] bool isOpen() const { return open_attempt_id_ != 0; }
++
++  /**
++   * Starts a new attempt and returns its id, dropping the lines of an
++   * attempt that is still open. The id is > 0 and unique over all threads
++   * and attempts without any shared counter.
++   */
++  std::uint64_t beginAttempt(std::size_t thid) {
++    text_.resize(closed_text_size_);
++    open_record_count_ = 0;
++    open_user_abort_ = false;
++    open_attempt_id_ =
++        ((static_cast<std::uint64_t>(thid) + 1ULL) << 48) | (++local_seq_);
++    return open_attempt_id_;
++  }
++
++  /// Closes the open attempt with the lines appended since beginAttempt().
++  void endAttempt(char status) {
++    closed_text_size_ = text_.size();
++    attempts_.push_back(
++        {open_attempt_id_, closed_text_size_, open_record_count_, status});
++    open_attempt_id_ = 0;
++  }
++
++  /// `OP\t<kind>\t<storage>\t<key_hex>\t<read_writer_id>\t<read_ver>\t
++  /// <write_ver>\t<read_val>\t<write_val>` of the open attempt.
++  void addOp(char kind, std::uint32_t storage, std::string_view key,
++             std::uint64_t read_writer_id, std::uint64_t read_ver,
++             std::uint64_t write_ver, std::uint64_t read_val,
++             std::uint64_t write_val) {
++    text_.append("OP\t");
++    text_.push_back(kind);
++    text_.push_back('\t');
++    siloTraceAppendU64(text_, storage);
++    text_.push_back('\t');
++    siloTraceAppendHex(text_, key);
++    text_.push_back('\t');
++    siloTraceAppendU64(text_, read_writer_id);
++    text_.push_back('\t');
++    siloTraceAppendU64(text_, read_ver);
++    text_.push_back('\t');
++    siloTraceAppendU64(text_, write_ver);
++    text_.push_back('\t');
++    siloTraceAppendU64(text_, read_val);
++    text_.push_back('\t');
++    siloTraceAppendU64(text_, write_val);
++    text_.push_back('\n');
++    ++open_record_count_;
++  }
++
++  /// `SCAN\t<storage>\t<left_hex_or_dash>\t<l_excl>\t<right_hex_or_dash>\t
++  /// <r_excl>\t<limit>\t<returned_keys_csv_or_dash>` of the open attempt.
++  /// `result` is what the scan returned to its caller, in that order.
++  void addScan(std::uint32_t storage, std::string_view left_key,
++               bool l_exclusive, std::string_view right_key, bool r_exclusive,
++               std::int64_t limit, const std::vector<TupleBody*>& result) {
++    text_.append("SCAN\t");
++    siloTraceAppendU64(text_, storage);
++    text_.push_back('\t');
++    siloTraceAppendHexOrDash(text_, left_key);
++    text_.push_back('\t');
++    text_.push_back(l_exclusive ? '1' : '0');
++    text_.push_back('\t');
++    siloTraceAppendHexOrDash(text_, right_key);
++    text_.push_back('\t');
++    text_.push_back(r_exclusive ? '1' : '0');
++    text_.push_back('\t');
++    siloTraceAppendI64(text_, limit);
++    text_.push_back('\t');
++    if (result.empty()) {
++      text_.push_back('-');
++    } else {
++      bool first = true;
++      for (const TupleBody* tb : result) {
++        if (!first) text_.push_back(',');
++        first = false;
++        siloTraceAppendHex(text_, tb->get_key());
++      }
++    }
++    text_.push_back('\n');
++    ++open_record_count_;
++  }
++};
++
++/// Per-thread trace buffers, indexed by thread id. Sized by siloTraceInit()
++/// before the workers start, never resized afterwards.
++inline std::vector<SiloTraceBuffer> SiloTraceBuffers;
++
++/**
++ * Last version of every key whose row is currently deleted:
++ * `(storage, key) -> (writer_id, version)` of the committed DELETE.
++ *
++ * A key that is deleted and inserted again gets a fresh `Tuple`, whose
++ * trace version would restart at (0, 0). The committed INSERT takes the
++ * entry of its key from here instead, so the version chain of the key
++ * continues across the delete.
++ *
++ * The DELETE adds its entry before it removes the key from the index, and
++ * an INSERT can commit only after its own index insert succeeded, i.e.
++ * after that removal: the entry is always there when the INSERT looks.
++ * Sharded by key hash to keep the committing threads apart.
++ */
++class SiloTraceDeletedVersions {
++public:
++  using Version = std::pair<std::uint64_t, std::uint64_t>;
++
++  /// Records that the committed DELETE `version` removed `key`.
++  void put(std::uint32_t storage, std::string_view key, Version version) {
++    Shard& shard = shardOf(storage, key);
++    std::lock_guard<std::mutex> lock(shard.mutex_);
++    shard.map_[makeKey(storage, key)] = version;
++  }
++
++  /// Removes and returns the entry of `key`; (0, 0) if the key has never
++  /// been deleted.
++  Version take(std::uint32_t storage, std::string_view key) {
++    Shard& shard = shardOf(storage, key);
++    std::lock_guard<std::mutex> lock(shard.mutex_);
++    const auto it = shard.map_.find(makeKey(storage, key));
++    if (it == shard.map_.end()) return {0, 0};
++    const Version version = it->second;
++    shard.map_.erase(it);
++    return version;
++  }
++
++private:
++  struct alignas(CACHE_LINE_SIZE) Shard {
++    std::mutex mutex_;
++    // Keyed by the 4 bytes of the storage id followed by the raw key.
++    std::unordered_map<std::string, Version> map_;
++  };
++
++  static constexpr std::size_t kShardNum = 64;
++
++  static std::string makeKey(std::uint32_t storage, std::string_view key) {
++    std::string k;
++    k.reserve(sizeof(storage) + key.size());
++    k.append(reinterpret_cast<const char*>(&storage), sizeof(storage));
++    k.append(key);
++    return k;
++  }
++
++  Shard& shardOf(std::uint32_t storage, std::string_view key) {
++    const std::size_t h = std::hash<std::string_view>{}(key) ^
++                          (std::size_t{storage} * 0x9e3779b97f4aULL);
++    return shards_[h % kShardNum];
++  }
++
++  std::array<Shard, kShardNum> shards_;
++};
++
++inline SiloTraceDeletedVersions SiloTraceDeleted;
++
++/// Output file that buffers its text in memory and terminates the process
++/// on any I/O failure.
++class SiloTraceFile {
++public:
++  explicit SiloTraceFile(const std::filesystem::path& path)
++      : path_(path), ofs_(path, std::ios::out | std::ios::trunc) {
++    if (!ofs_) fail("cannot open");
++    buf_.reserve(kFlushSize + 4096);
++  }
++
++  void put(std::string_view s) { buf_.append(s); }
++  void put(char c) { buf_.push_back(c); }
++  void put(std::uint64_t v) { siloTraceAppendU64(buf_, v); }
++  void put(std::int64_t v) { siloTraceAppendI64(buf_, v); }
++  void putHex(std::string_view key) { siloTraceAppendHex(buf_, key); }
++  /// Call at a line boundary: writes the buffer out once it is large.
++  void flushIfLarge() {
++    if (buf_.size() >= kFlushSize) flush();
++  }
++
++  void close() {
++    flush();
++    ofs_.close();
++    if (!ofs_) fail("cannot close");
++  }
++
++private:
++  static constexpr std::size_t kFlushSize = std::size_t{1} << 20;
++
++  void flush() {
++    ofs_.write(buf_.data(), static_cast<std::streamsize>(buf_.size()));
++    if (!ofs_) fail("cannot write");
++    buf_.clear();
++  }
++
++  [[noreturn]] void fail(const char* what) {
++    std::cout << "trace output: " << what << " " << path_.string()
++              << std::endl;
++    ERR;
++  }
++
++  std::filesystem::path path_;
++  std::ofstream ofs_;
++  std::string buf_;
++};
++
++/// Every tuple that the index of `storage` holds, in key order. Only for
++/// the main thread while no worker runs.
++inline std::vector<Tuple*> siloTraceScanStorage(std::uint32_t storage) {
++#if MASSTREE_USE
++  // No-op if the main thread already has its Masstree thread info.
++  MasstreeWrapper<Tuple>::thread_init(int(TotalThreadNum));
++#endif
++  std::vector<Tuple*> tuples;
++  Masstrees[storage].scan(nullptr, 0, false, nullptr, 0, false, &tuples,
++                          std::int64_t{-1});
++  return tuples;
++}
++
++/// The key under which the index holds `tuple`, as stored in its body.
++inline std::string_view siloTraceTupleKey(std::uint32_t storage,
++                                          const Tuple* tuple) {
++  const std::string_view key = tuple->body_.get_key();
++  if (key.empty()) {
++    std::cout << "trace output: a row of storage " << storage
++              << " has no key in its body." << std::endl;
++    ERR;
++  }
++  return key;
++}
++
++/// init_db.tsv: `<storage>\t<key_hex>\t<init_val>` for every row of the
++/// loaded database.
++inline void siloTraceWriteInitDb(const std::filesystem::path& dir,
++                                 std::uint32_t table_num) {
++  SiloTraceFile f(dir / "init_db.tsv");
++  for (std::uint32_t s = 0; s < table_num; ++s) {
++    for (const Tuple* tuple : siloTraceScanStorage(s)) {
++      if (tuple->tidword_.absent) continue;
++      f.put(std::uint64_t{s});
++      f.put('\t');
++      f.putHex(siloTraceTupleKey(s, tuple));
++      f.put('\t');
++      f.put(SiloTraceExtractVal(s, tuple->body_));
++      f.put('\n');
++      f.flushIfLarge();
++    }
++  }
++  f.close();
++}
++
++/// final_db.tsv: `<storage>\t<key_hex>\t<trace_writer_id>\t<trace_version>\t
++/// <final_val>` for every live row after the run.
++inline void siloTraceWriteFinalDb(const std::filesystem::path& dir,
++                                  std::uint32_t table_num) {
++  SiloTraceFile f(dir / "final_db.tsv");
++  for (std::uint32_t s = 0; s < table_num; ++s) {
++    for (const Tuple* tuple : siloTraceScanStorage(s)) {
++      if (tuple->tidword_.absent) continue;
++      f.put(std::uint64_t{s});
++      f.put('\t');
++      f.putHex(siloTraceTupleKey(s, tuple));
++      f.put('\t');
++      f.put(tuple->trace_writer_id_);
++      f.put('\t');
++      f.put(tuple->trace_version_);
++      f.put('\t');
++      f.put(SiloTraceExtractVal(s, tuple->body_));
++      f.put('\n');
++      f.flushIfLarge();
++    }
++  }
++  f.close();
++}
++
++/// meta.tsv: `key\tvalue` lines describing the run.
++inline void siloTraceWriteMeta(const std::filesystem::path& dir,
++                               std::string_view workload,
++                               bool check_plus_one) {
++  SiloTraceFile f(dir / "meta.tsv");
++  f.put("format\ttrace_v2\nworkload\t");
++  f.put(workload);
++  f.put("\nthread_num\t");
++  f.put(std::uint64_t{TotalThreadNum});
++  f.put("\ncheck_plus_one\t");
++  f.put(check_plus_one ? '1' : '0');
++  f.put('\n');
++  f.close();
++}
++
++/// thread_<thid>.tsv: every closed attempt of one worker, in execution
++/// order. An empty file is written for a worker without any attempt.
++inline void siloTraceWriteThread(const std::filesystem::path& dir,
++                                 std::size_t thid) {
++  const SiloTraceBuffer& buf = SiloTraceBuffers[thid];
++  SiloTraceFile f(dir / ("thread_" + std::to_string(thid) + ".tsv"));
++  std::size_t text_begin = 0;
++  for (const SiloTraceBuffer::Attempt& attempt : buf.attempts_) {
++    f.put("TX\t");
++    f.put(attempt.attempt_id_);
++    f.put('\t');
++    f.put(attempt.status_);
++    f.put('\t');
++    f.put(std::uint64_t{attempt.record_count_});
++    f.put('\n');
++    f.put(std::string_view(buf.text_).substr(text_begin,
++                                             attempt.text_end_ - text_begin));
++    text_begin = attempt.text_end_;
++    f.flushIfLarge();
++  }
++  f.close();
++}
++
++/**
++ * Prepares the trace of this run: registers `extract_val` (nullptr keeps
++ * the default, 0 for every row), allocates one trace buffer per worker
++ * thread, creates `FLAGS_trace_dir` and writes init_db.tsv there.
++ *
++ * Call it on the main thread right after makeDB() and before the workers
++ * start, when `FLAGS_trace_dir` is non-empty.
++ */
++inline void siloTraceInit(std::uint32_t table_num,
++                          SiloTraceExtractValFn extract_val) {
++  if (table_num > MAX_TABLES) ERR;
++  if (extract_val != nullptr) SiloTraceExtractVal = extract_val;
++
++  const std::filesystem::path dir(FLAGS_trace_dir);
++  std::error_code ec;
++  std::filesystem::create_directories(dir, ec);
++  if (ec || !std::filesystem::is_directory(dir)) {
++    std::cout << "trace output: cannot create directory " << dir.string()
++              << ": " << ec.message() << std::endl;
++    ERR;
++  }
++
++  SiloTraceBuffers.clear();
++  SiloTraceBuffers.resize(TotalThreadNum);
++
++  siloTraceWriteInitDb(dir, table_num);
++}
++
++/**
++ * Writes meta.tsv, thread_<thid>.tsv for every worker and final_db.tsv
++ * under `FLAGS_trace_dir`.
++ *
++ * Call it on the main thread after every worker has joined, so the trace
++ * buffers and the database are quiescent.
++ *
++ * @param workload       `ycsb`, `tpcc` or `bomb`.
++ * @param check_plus_one true iff every committed read-then-update of the
++ *                       workload writes the value it read plus one.
++ */
++inline void siloTraceWrite(std::string_view workload, std::uint32_t table_num,
++                           bool check_plus_one) {
++  const std::filesystem::path dir(FLAGS_trace_dir);
++  siloTraceWriteMeta(dir, workload, check_plus_one);
++  for (std::size_t thid = 0; thid < TotalThreadNum; ++thid) {
++    siloTraceWriteThread(dir, thid);
++  }
++  siloTraceWriteFinalDb(dir, table_num);
++}
++
++#endif // CCBENCH_TRACE
+diff --git a/cc/silo/include/transaction.hh b/cc/silo/include/transaction.hh
+index 0b4769b..021d6db 100644
+--- a/cc/silo/include/transaction.hh
++++ b/cc/silo/include/transaction.hh
+@@ -18,6 +18,9 @@
+ #include "silo_op_element.hh"
+ #include "scan_callback.hh"
+ #include "tuple.hh"
++#if CCBENCH_TRACE
++#include "silo_trace_v2.hh"
++#endif
+ 
+ #define LOGSET_SIZE 1000
+ 
+@@ -81,6 +84,19 @@ public:
+   bool is_ronly_ = false;
+   bool is_batch_ = false;
+ 
++#if CCBENCH_TRACE
++  /**
++   * Execution trace (silo_trace_v2.hh): this worker's trace buffer, or
++   * nullptr when `FLAGS_trace_dir` is empty.
++   *
++   * One attempt is one begin() up to its abort() or writePhase(). Reads and
++   * scans are recorded when they complete, committed writes in
++   * writePhase(). Nothing is recorded while `reconnoitering_` is set: those
++   * reads are dropped by reconnoiter_end() and belong to no attempt.
++   */
++  SiloTraceBuffer* trace_ = nullptr;
++#endif
++
+   // char write_val_[VAL_SIZE];
+   // // used by fast approach for benchmark
+   // char return_val_[VAL_SIZE];
+@@ -93,6 +109,17 @@ public:
+     max_wset_.obj_ = 0;
+     epoch_timer_start = rdtsc();
+     epoch_timer_stop = 0;
++#if CCBENCH_TRACE
++    if (!FLAGS_trace_dir.empty()) {
++      if (thid_ >= SiloTraceBuffers.size()) {
++        std::cout << "FLAGS_trace_dir is set, but this binary did not call "
++                     "siloTraceInit(): trace output is not supported by it."
++                  << std::endl;
++        ERR;
++      }
++      trace_ = &SiloTraceBuffers[thid_];
++    }
++#endif
+   }
+ 
+   /**
+@@ -233,9 +260,41 @@ public:
+ 
+   void gc_records();
+ 
++#if CCBENCH_TRACE
++  /**
++   * @brief Marks the current attempt as the intentional rollback of the
++   * workload (TPC-C 2.4.1.4), so the abort() that follows is recorded as
++   * 'U' instead of 'A'. No-op when no trace is recorded.
++   */
++  void traceMarkUserAbort() {
++    if (trace_ != nullptr && trace_->isOpen()) trace_->open_user_abort_ = true;
++  }
++#endif
++
+ private:
+   void retire_insert(WriteElement<Tuple>& element);
+ 
++#if CCBENCH_TRACE
++  /// True iff a read or scan that completes now belongs to the trace: a
++  /// trace is recorded, this is not reconnaissance, and an attempt is open.
++  [[nodiscard]] bool traceRecording() const {
++    return trace_ != nullptr && !reconnoitering_ && trace_->isOpen();
++  }
++
++  /// Records the read that was just added at the back of `read_set_`.
++  void traceRead(std::uint64_t writer_id, std::uint64_t version);
++
++  /// Records one completed scan() and what it returned.
++  void traceScan(Storage s, std::string_view left_key, bool l_exclusive,
++                 std::string_view right_key, bool r_exclusive,
++                 std::int64_t limit, const std::vector<TupleBody*>& result);
++
++  /// Gives the row of `we` its new version and records the committed write.
++  /// Call it in writePhase() while the row is still locked, before its
++  /// value is overwritten and before its commit TID is stored.
++  void traceCommittedWrite(WriteElement<Tuple>& we);
++#endif
++
+ #if SILO_EARLY_LOCK_HOT
+   /// True iff this transaction holds the lock of `tuple` through
+   /// read_early_lock() (see early_locks_).
+diff --git a/cc/silo/include/tuple.hh b/cc/silo/include/tuple.hh
+index 3193174..4ab8c2c 100644
+--- a/cc/silo/include/tuple.hh
++++ b/cc/silo/include/tuple.hh
+@@ -34,6 +34,15 @@ class Tuple {
+ public:
+   alignas(CACHE_LINE_SIZE) Tidword tidword_;
+   TupleBody body_;
++#if CCBENCH_TRACE
++  // Version of the row for the execution trace (silo_trace_v2.hh): the
++  // attempt id of the transaction attempt that wrote this version, and the
++  // number of committed writes to the key so far. (0, 0) is the loaded
++  // database. Written under the row lock before the commit TID is stored,
++  // and read like the value: valid only if the TID word did not change.
++  std::uint64_t trace_writer_id_ = 0;
++  std::uint64_t trace_version_ = 0;
++#endif
+ 
+   Tuple() {}
+ 
+@@ -45,11 +54,19 @@ public:
+     tidword_.absent = false;
+     tidword_.lock = false;
+     body_ = std::move(body);
++#if CCBENCH_TRACE
++    trace_writer_id_ = 0;
++    trace_version_ = 0;
++#endif
+   }
+ 
+   void init(TupleBody&& body) {
+     tidword_.absent = true;
+     tidword_.lock = true;
+     body_ = std::move(body);
++#if CCBENCH_TRACE
++    trace_writer_id_ = 0;
++    trace_version_ = 0;
++#endif
+   }
+ };
+diff --git a/cc/silo/tpcc_silo.cc b/cc/silo/tpcc_silo.cc
+index 8bf6b80..6d97ee7 100644
+--- a/cc/silo/tpcc_silo.cc
++++ b/cc/silo/tpcc_silo.cc
+@@ -1,5 +1,13 @@
+ #include <fcntl.h>
+ 
++#if CCBENCH_TRACE
++#include <cmath>
++#include <cstdint>
++#include <filesystem>
++#include <string_view>
++#include <vector>
++#endif
++
+ #define GLOBAL_VALUE_DEFINE
+ 
+ #include "include/atomic_tool.hh"
+@@ -21,12 +29,171 @@
+ 
+ using namespace std;
+ 
++#if CCBENCH_TRACE
++namespace {
++
++// TPC-C consistency numbers for checker/check_trace_multitable, read from
++// the database on the main thread after every worker has joined. The
++// checker compares them; this code only reports what the tables hold. The
++// file format is fixed by the checker.
++
++/// The row of `key` in `storage`; terminates the process if there is none.
++const Tuple* tpccInvariantRow(Storage storage, std::string_view key,
++                              const char* what) {
++  const Tuple* tuple = Masstrees[get_storage(storage)].get_value(key);
++  if (tuple == nullptr || tuple->tidword_.absent) {
++    cout << "trace output: " << what << " row is not in the database." << endl;
++    ERR;
++  }
++  return tuple;
++}
++
++/// Every live row of district (w_id, d_id) in `storage`, whose 8-byte
++/// primary key starts with (w_id, d_id) built by `create_key(w_id, d_id,
++/// char* out)` with every later key field 0.
++template <typename CreateKey>
++std::vector<const Tuple*> tpccInvariantDistrictRows(Storage storage,
++                                                    std::uint16_t w_id,
++                                                    std::uint8_t d_id,
++                                                    CreateKey create_key) {
++  SimpleKey<8> low, up;
++  create_key(w_id, d_id, low.ptr());
++  create_key(w_id, static_cast<std::uint8_t>(d_id + 1), up.ptr());
++  std::vector<Tuple*> tuples;
++  Masstrees[get_storage(storage)].scan(low.ptr(), 8, false, up.ptr(), 8, true,
++                                       &tuples, std::int64_t{-1});
++  std::vector<const Tuple*> live;
++  live.reserve(tuples.size());
++  for (const Tuple* tuple : tuples) {
++    if (!tuple->tidword_.absent) live.push_back(tuple);
++  }
++  return live;
++}
++
++/// tpcc_invariants.tsv:
++/// `WAREHOUSE\t<w_id>\t<w_ytd_cents>\t<sum_d_ytd_cents>` and
++/// `DISTRICT\t<w_id>\t<d_id>\t<d_next_o_id>\t<max_o_id>\t<no_count>\t
++/// <undelivered_o_count>\t<min_no_o_id>\t<max_no_o_id>\t<sum_o_ol_cnt>\t
++/// <ol_row_count>`.
++void writeTpccInvariants() {
++#if MASSTREE_USE
++  // No-op if the main thread already has its Masstree thread info.
++  MasstreeWrapper<Tuple>::thread_init(int(TotalThreadNum));
++#endif
++  SiloTraceFile f(std::filesystem::path(FLAGS_trace_dir) /
++                  "tpcc_invariants.tsv");
++  for (std::uint32_t w = 1; w <= FLAGS_tpcc_num_wh; ++w) {
++    const auto w_id = static_cast<std::uint16_t>(w);
++    SimpleKey<8> w_key;
++    Warehouse::CreateKey(w_id, w_key.ptr());
++    const Warehouse& ware =
++        tpccInvariantRow(Storage::Warehouse, w_key.view(), "a WAREHOUSE")
++            ->body_.get_value()
++            .cast_to<Warehouse>();
++
++    // D_NEXT_O_ID of every district, and the D_YTD total in cents.
++    std::uint32_t next_o_id[DIST_PER_WARE + 1] = {};
++    std::int64_t sum_d_ytd_cents = 0;
++    for (std::uint8_t d_id = 1; d_id <= DIST_PER_WARE; ++d_id) {
++      SimpleKey<8> d_key;
++      District::CreateKey(w_id, d_id, d_key.ptr());
++      const District& dist =
++          tpccInvariantRow(Storage::District, d_key.view(), "a DISTRICT")
++              ->body_.get_value()
++              .cast_to<District>();
++      next_o_id[d_id] = dist.D_NEXT_O_ID;
++      sum_d_ytd_cents += std::llround(dist.D_YTD * 100.0);
++    }
++
++    f.put("WAREHOUSE\t");
++    f.put(std::uint64_t{w_id});
++    f.put('\t');
++    f.put(std::int64_t{std::llround(ware.W_YTD * 100.0)});
++    f.put('\t');
++    f.put(sum_d_ytd_cents);
++    f.put('\n');
++
++    for (std::uint8_t d_id = 1; d_id <= DIST_PER_WARE; ++d_id) {
++      std::uint64_t max_o_id = 0;
++      std::uint64_t undelivered_o_count = 0;
++      std::uint64_t sum_o_ol_cnt = 0;
++      for (const Tuple* tuple : tpccInvariantDistrictRows(
++               Storage::Order, w_id, d_id,
++               [](std::uint16_t w, std::uint8_t d, char* out) {
++                 Order::CreateKey(w, d, 0, out);
++               })) {
++        const Order& ord = tuple->body_.get_value().cast_to<Order>();
++        if (ord.O_ID > max_o_id) max_o_id = ord.O_ID;
++        if (ord.O_CARRIER_ID == 0) ++undelivered_o_count;
++        sum_o_ol_cnt += ord.O_OL_CNT;
++      }
++
++      std::uint64_t no_count = 0;
++      std::uint64_t min_no_o_id = 0; // stays 0 without any NEW-ORDER row.
++      std::uint64_t max_no_o_id = 0; // stays 0 without any NEW-ORDER row.
++      for (const Tuple* tuple : tpccInvariantDistrictRows(
++               Storage::NewOrder, w_id, d_id,
++               [](std::uint16_t w, std::uint8_t d, char* out) {
++                 NewOrder::CreateKey(w, d, 0, out);
++               })) {
++        const std::uint64_t o_id =
++            tuple->body_.get_value().cast_to<NewOrder>().NO_O_ID;
++        if (no_count == 0 || o_id < min_no_o_id) min_no_o_id = o_id;
++        if (no_count == 0 || o_id > max_no_o_id) max_no_o_id = o_id;
++        ++no_count;
++      }
++
++      const std::uint64_t ol_row_count =
++          tpccInvariantDistrictRows(
++              Storage::OrderLine, w_id, d_id,
++              [](std::uint16_t w, std::uint8_t d, char* out) {
++                OrderLine::CreateKey(w, d, 0, 0, out);
++              })
++              .size();
++
++      f.put("DISTRICT\t");
++      f.put(std::uint64_t{w_id});
++      f.put('\t');
++      f.put(std::uint64_t{d_id});
++      f.put('\t');
++      f.put(std::uint64_t{next_o_id[d_id]});
++      f.put('\t');
++      f.put(max_o_id);
++      f.put('\t');
++      f.put(no_count);
++      f.put('\t');
++      f.put(undelivered_o_count);
++      f.put('\t');
++      f.put(min_no_o_id);
++      f.put('\t');
++      f.put(max_no_o_id);
++      f.put('\t');
++      f.put(sum_o_ol_cnt);
++      f.put('\t');
++      f.put(ol_row_count);
++      f.put('\n');
++    }
++  }
++  f.close();
++}
++
++} // namespace
++#endif // CCBENCH_TRACE
++
+ int main(int argc, char* argv[]) try {
+   gflags::SetUsageMessage("TPC-C Silo benchmark.");
+   gflags::ParseCommandLineFlags(&argc, &argv, true);
+   chkArg();
+   TPCCWorkload<Tuple, void>::displayWorkloadParameter();
+   TPCCWorkload<Tuple, void>::makeDB(nullptr);
++#if CCBENCH_TRACE
++  // trace_v2 (include/silo_trace_v2.hh): one trace buffer per worker, and
++  // init_db.tsv from the loaded database. No payload counter: every
++  // `val_u64` is 0.
++  if (!FLAGS_trace_dir.empty()) {
++    siloTraceInit(TPCCWorkload<Tuple, void>::getTableNum(), nullptr);
++  }
++#endif
+ 
+   initResult(TotalThreadNum);
+ 
+@@ -58,5 +225,14 @@ int main(int argc, char* argv[]) try {
+         if (thid == 0) trans.epoch_timer_start = rdtscp();
+       });
+ 
++#if CCBENCH_TRACE
++  // All workers have joined: dump the trace and the TPC-C consistency
++  // numbers for checker/check_trace_multitable.
++  if (!FLAGS_trace_dir.empty()) {
++    siloTraceWrite("tpcc", TPCCWorkload<Tuple, void>::getTableNum(), false);
++    writeTpccInvariants();
++  }
++#endif
++
+   return 0;
+ } catch (const bad_alloc&) { ERR; }
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index 78fc92e..f013598 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -49,6 +49,13 @@ void TxExecutor::abort() {
+   releaseEarlyLocks();
+ #endif
+ 
++#if CCBENCH_TRACE
++  // The attempt ends here without having written anything.
++  if (trace_ != nullptr && !reconnoitering_ && trace_->isOpen()) {
++    trace_->endAttempt(trace_->open_user_abort_ ? 'U' : 'A');
++  }
++#endif
++
+   // remove inserted records
+   for (auto& we : write_set_) {
+     if (we.op_ == OpType::INSERT) { retire_insert(we); }
+@@ -85,6 +92,12 @@ void TxExecutor::begin() {
+   // The previous transaction ended with commit() or abort().
+   assert(early_locks_.empty());
+ #endif
++#if CCBENCH_TRACE
++  // One attempt per begin(). An attempt that is still open was neither
++  // committed nor aborted (reconnoiter_end() restarts the transaction this
++  // way), so the buffer drops what it recorded.
++  if (trace_ != nullptr && !reconnoitering_) trace_->beginAttempt(thid_);
++#endif
+ }
+ 
+ // TODO: enable this if we want to use
+@@ -287,6 +300,10 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+                                  Tuple* tuple) {
+   TupleBody body;
+   Tidword expected, check;
++#if CCBENCH_TRACE
++  std::uint64_t trace_writer_id = 0;
++  std::uint64_t trace_version = 0;
++#endif
+ 
+   //(a) reads the TID word, spinning until the lock is clear
+ 
+@@ -321,6 +338,15 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+ 
+     //(c) reads the data
+     body = TupleBody(key, tuple->body_.get_val(), tuple->body_.get_val_align());
++#if CCBENCH_TRACE
++    // The row's trace version is read like its value, between the two
++    // loads of the TID word: it is the version of the copied value exactly
++    // when the check in (e) passes.
++    if (trace_ != nullptr) {
++      trace_writer_id = loadAcquire(tuple->trace_writer_id_);
++      trace_version = loadAcquire(tuple->trace_version_);
++    }
++#endif
+ 
+     //(d) performs a memory fence
+     // don't need.
+@@ -335,6 +361,9 @@ Status TxExecutor::read_internal(Storage s, std::string_view key,
+ #endif
+   }
+   read_set_.emplace_back(s, key, tuple, std::move(body), expected);
++#if CCBENCH_TRACE
++  if (trace_ != nullptr) traceRead(trace_writer_id, trace_version);
++#endif
+ #if SLEEP_READ_PHASE
+   sleepTics(SLEEP_READ_PHASE);
+ #endif
+@@ -400,6 +429,13 @@ Status TxExecutor::read_early_lock(Storage s, std::string_view key,
+       s, key, tuple,
+       TupleBody(key, tuple->body_.get_val(), tuple->body_.get_val_align()),
+       expected);
++#if CCBENCH_TRACE
++  // The row is locked by this transaction: its trace version is stable.
++  if (trace_ != nullptr) {
++    traceRead(loadAcquire(tuple->trace_writer_id_),
++              loadAcquire(tuple->trace_version_));
++  }
++#endif
+   *body = &(read_set_.back().body_);
+ #if SLEEP_READ_PHASE
+   sleepTics(SLEEP_READ_PHASE);
+@@ -489,6 +525,12 @@ Status TxExecutor::scan(const Storage s, std::string_view left_key,
+     }
+   }
+ 
++#if CCBENCH_TRACE
++  if (traceRecording()) {
++    traceScan(s, left_key, l_exclusive, right_key, r_exclusive, limit, result);
++  }
++#endif
++
+   return Status::OK;
+ }
+ 
+@@ -725,6 +767,19 @@ void TxExecutor::writePhase() {
+   wal(maxtid.obj_);
+ #endif
+ 
++#if CCBENCH_TRACE
++  // Every commit that read or wrote something must belong to an attempt:
++  // a commit missing from the trace would leave the checker with a version
++  // nobody wrote, or hide a dependency.
++  if (trace_ != nullptr && (reconnoitering_ || !trace_->isOpen()) &&
++      !(read_set_.empty() && write_set_.empty())) {
++    std::cout << "trace: thread " << thid_
++              << " commits outside of a recorded attempt." << std::endl;
++    ERR;
++  }
++  const bool trace_commit = traceRecording();
++#endif
++
+ #if SILO_EARLY_LOCK_HOT
+   // The transaction can no longer abort, so every early lock is given up
+   // here. A written row is unlocked by the loop below when it stores the
+@@ -748,6 +803,9 @@ void TxExecutor::writePhase() {
+     switch ((*itr).op_) {
+       case OpType::UPDATE: {
+         maxtid.absent = false;
++#if CCBENCH_TRACE
++        if (trace_commit) traceCommittedWrite(*itr);
++#endif
+         memcpy((*itr).rcdptr_->body_.get_val_ptr(), (*itr).body_.get_val_ptr(),
+                (*itr).body_.get_val_size());
+         storeRelease((*itr).rcdptr_->tidword_.obj_, maxtid.obj_);
+@@ -755,11 +813,18 @@ void TxExecutor::writePhase() {
+       }
+       case OpType::INSERT: {
+         maxtid.absent = false;
++#if CCBENCH_TRACE
++        if (trace_commit) traceCommittedWrite(*itr);
++#endif
+         storeRelease((*itr).rcdptr_->tidword_.obj_, maxtid.obj_);
+         break;
+       }
+       case OpType::DELETE: {
+         maxtid.absent = true;
++#if CCBENCH_TRACE
++        // Before the key leaves the index: see SiloTraceDeletedVersions.
++        if (trace_commit) traceCommittedWrite(*itr);
++#endif
+         // Return value intentionally ignored: a missing key still needs the
+         // tid bump and gc_records_ push below.
+         Masstrees[get_storage((*itr).storage_)].remove_value_if_present(
+@@ -776,12 +841,91 @@ void TxExecutor::writePhase() {
+     }
+   }
+ 
++#if CCBENCH_TRACE
++  if (trace_commit) trace_->endAttempt('C');
++#endif
++
+   gc_records();
+   read_set_.clear();
+   write_set_.clear();
+   node_map_.clear();
+ }
+ 
++#if CCBENCH_TRACE
++void TxExecutor::traceRead(std::uint64_t writer_id, std::uint64_t version) {
++  ReadElement<Tuple>& re = read_set_.back();
++  const std::uint32_t storage = get_storage(re.storage_);
++  re.trace_writer_id_ = writer_id;
++  re.trace_version_ = version;
++  // From the private copy of the value, not from the shared row.
++  re.trace_val_ = SiloTraceExtractVal(storage, re.body_);
++  if (!traceRecording()) return;
++  trace_->addOp('R', storage, re.key_, writer_id, version, 0, re.trace_val_, 0);
++}
++
++void TxExecutor::traceScan(Storage s, std::string_view left_key,
++                           bool l_exclusive, std::string_view right_key,
++                           bool r_exclusive, std::int64_t limit,
++                           const std::vector<TupleBody*>& result) {
++  // The checker takes the last returned key of a scan that reached its
++  // limit as the end of the range the scan covered, so the keys must be in
++  // the index order (ascending raw bytes).
++  for (std::size_t i = 1; i < result.size(); ++i) {
++    if (!(result[i - 1]->get_key() < result[i]->get_key())) {
++      std::cout << "trace: thread " << thid_ << " got scan results of storage "
++                << get_storage(s) << " that are not in ascending key order."
++                << std::endl;
++      ERR;
++    }
++  }
++  trace_->addScan(get_storage(s), left_key, l_exclusive, right_key, r_exclusive,
++                  limit, result);
++}
++
++void TxExecutor::traceCommittedWrite(WriteElement<Tuple>& we) {
++  const std::uint32_t storage = get_storage(we.storage_);
++  const std::uint64_t attempt_id = trace_->open_attempt_id_;
++  Tuple* const tuple = we.rcdptr_;
++
++  // The version this write replaces, and the checker's `val_u64` before and
++  // after it.
++  SiloTraceDeletedVersions::Version prev{0, 0};
++  std::uint64_t read_val = 0;
++  std::uint64_t write_val = 0;
++  char kind = 0;
++  switch (we.op_) {
++    case OpType::UPDATE:
++      kind = 'U';
++      prev = {tuple->trace_writer_id_, tuple->trace_version_};
++      read_val = SiloTraceExtractVal(storage, tuple->body_);
++      write_val = SiloTraceExtractVal(storage, we.body_);
++      break;
++    case OpType::INSERT:
++      // A fresh row: continue the chain of the key if it was deleted before.
++      kind = 'I';
++      prev = SiloTraceDeleted.take(storage, we.key_);
++      write_val = SiloTraceExtractVal(storage, tuple->body_);
++      break;
++    case OpType::DELETE:
++      kind = 'D';
++      prev = {tuple->trace_writer_id_, tuple->trace_version_};
++      read_val = SiloTraceExtractVal(storage, tuple->body_);
++      break;
++    default:
++      ERR;
++  }
++
++  const std::uint64_t new_version = prev.second + 1;
++  storeRelease(tuple->trace_writer_id_, attempt_id);
++  storeRelease(tuple->trace_version_, new_version);
++  if (we.op_ == OpType::DELETE) {
++    SiloTraceDeleted.put(storage, we.key_, {attempt_id, new_version});
++  }
++  trace_->addOp(kind, storage, we.key_, prev.first, prev.second, new_version,
++                read_val, write_val);
++}
++#endif // CCBENCH_TRACE
++
+ bool TxExecutor::commit() {
+   if (validationPhase()) {
+     writePhase();
+diff --git a/cc/silo/ycsb_silo.cc b/cc/silo/ycsb_silo.cc
+index 404db7e..b3df0c3 100644
+--- a/cc/silo/ycsb_silo.cc
++++ b/cc/silo/ycsb_silo.cc
+@@ -195,6 +195,18 @@ void writeTrace() {
+   writeTraceFinalDb(dir);
+ }
+ 
++/// Payload extractor of the trace_v2 trace (`-trace_dir`, see
++/// include/silo_trace_v2.hh): the counter in the leading 8 bytes of the
++/// value, the same number ycsbTraceCounter() gives the Stage 1 trace.
++std::uint64_t traceV2ExtractVal([[maybe_unused]] std::uint32_t storage,
++                                const TupleBody& body) {
++  return ycsbTraceCounter(body.get_value().cast_to<YCSB>().val_);
++}
++
++/// True iff the payload is large enough to hold that counter.
++constexpr bool kTraceV2HasCounter =
++    static_cast<std::size_t>(VAL_SIZE) >= sizeof(std::uint64_t);
++
+ } // namespace
+ #endif // CCBENCH_TRACE
+ 
+@@ -204,6 +216,14 @@ int main(int argc, char* argv[]) try {
+   chkArg();
+   YcsbWorkload::displayWorkloadParameter();
+   YcsbWorkload::makeDB<Tuple, void>(nullptr);
++#if CCBENCH_TRACE
++  // trace_v2: one trace buffer per worker, and init_db.tsv from the loaded
++  // database.
++  if (!FLAGS_trace_dir.empty()) {
++    siloTraceInit(YcsbWorkload::getTableNum(),
++                  kTraceV2HasCounter ? traceV2ExtractVal : nullptr);
++  }
++#endif
+ 
+   initResult(TotalThreadNum);
+ 
+@@ -263,6 +283,12 @@ int main(int argc, char* argv[]) try {
+ #if CCBENCH_TRACE
+   // All workers have joined: dump the trace for checker/check_trace.
+   if (!FLAGS_ycsb_trace_dir.empty()) writeTrace();
++  // ... and the trace_v2 trace for checker/check_trace_multitable. Only the
++  // hot/cold extended workload writes "the value read plus one".
++  if (!FLAGS_trace_dir.empty()) {
++    siloTraceWrite("ycsb", YcsbWorkload::getTableNum(),
++                   FLAGS_ycsb_hot_workload && kTraceV2HasCounter);
++  }
+ #endif
+ 
+   return 0;
+diff --git a/include/tpcc.hh b/include/tpcc.hh
+index 83423a0..e112e99 100644
+--- a/include/tpcc.hh
++++ b/include/tpcc.hh
+@@ -98,6 +98,13 @@ public:
+       // The rollback is the specified outcome of this query, so it is
+       // neither a concurrency abort (not counted, not retried) nor a commit.
+       // Return and let the caller draw the next query.
++#if CCBENCH_TRACE
++      // An executor that records an execution trace reports this attempt
++      // as a user rollback ('U') instead of a concurrency abort ('A').
++      if constexpr (requires { tx.traceMarkUserAbort(); }) {
++        tx.traceMarkUserAbort();
++      }
++#endif
+       tx.abort();
+       return;
+     }
+diff --git a/include/tpcc/tpcc_initializer.hh b/include/tpcc/tpcc_initializer.hh
+index 7decdb3..2f6eba7 100644
+--- a/include/tpcc/tpcc_initializer.hh
++++ b/include/tpcc/tpcc_initializer.hh
+@@ -282,8 +282,10 @@ public:
+       load_orderline(param, w_id, d_id, o_id, ol_num);
+     }
+ 
+-    //CREATE NewOrder 900 rows
+-    if (2100 < c_id) {
++    //CREATE NewOrder 900 rows: the last 900 orders of the district
++    //(O_ID 2101 .. 3000), the same orders that have no O_CARRIER_ID above
++    //(TPC-C 4.3.3.1). The test is on o_id, not on the permuted c_id.
++    if (2100 < o_id) {
+       HeapObject obj;
+       obj.allocate<NewOrder>();
+       NewOrder& new_order = obj.ref();
+diff --git a/include/tpcc/tpcc_tx_neworder.hh b/include/tpcc/tpcc_tx_neworder.hh
+index f3cdfe4..8573acd 100644
+--- a/include/tpcc/tpcc_tx_neworder.hh
++++ b/include/tpcc/tpcc_tx_neworder.hh
+@@ -65,9 +65,12 @@ bool get_and_update_district(TxExecutor& tx, uint8_t d_id, uint16_t w_id,
+   District& new_dist = d_obj.ref();
+   const District& old_dist = body->get_value().cast_to<District>();
+   memcpy(&new_dist, &old_dist, sizeof(new_dist));
+-  new_dist.D_NEXT_O_ID++;
+-  // Copy out before std::move consumes d_obj (otherwise dist would dangle).
++  // Copy out before std::move consumes d_obj (otherwise dist would dangle),
++  // and before the increment: the caller gets the D_NEXT_O_ID that was read,
++  // which is the O_ID of the order being entered (TPC-C 2.4.2.2). The row is
++  // then updated to that value plus one.
+   dist = new_dist;
++  new_dist.D_NEXT_O_ID++;
+   stat = tx.update(Storage::District, d_key.view(),
+                    TupleBody(d_key.view(), std::move(d_obj)));
+   if (FLAGS_tpcc_interactive_ms) sleepMs(FLAGS_tpcc_interactive_ms);
+@@ -93,6 +96,9 @@ bool insert_order(TxExecutor& tx, uint32_t o_id, uint8_t d_id, uint16_t w_id,
+   new_ord.O_W_ID = w_id;
+   new_ord.O_C_ID = c_id;
+   new_ord.O_ENTRY_D = get_lightweight_timestamp();
++  // Null (0) until Delivery sets it (TPC-C 2.4.2.2). HeapObject::allocate
++  // does not zero the memory, so this has to be written explicitly.
++  new_ord.O_CARRIER_ID = 0;
+   new_ord.O_OL_CNT = ol_cnt;
+   new_ord.O_ALL_LOCAL = (remote ? 0 : 1);
+   // Copy out before std::move consumes o_obj.
+-- 
+2.34.1
+

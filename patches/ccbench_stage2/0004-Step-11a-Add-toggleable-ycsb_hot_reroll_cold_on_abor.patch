@@ -1,0 +1,144 @@
+From a7b27a268c45333b08b51de26acebd328505a470 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 05:55:43 +0900
+Subject: [PATCH 04/16] Step 11a: Add toggleable ycsb_hot_reroll_cold_on_abort
+ option
+
+---
+ include/ycsb.hh | 61 +++++++++++++++++++++++++++++++++++++++++--------
+ 1 file changed, 51 insertions(+), 10 deletions(-)
+
+diff --git a/include/ycsb.hh b/include/ycsb.hh
+index 8f7ed41..b02d00a 100644
+--- a/include/ycsb.hh
++++ b/include/ycsb.hh
+@@ -43,6 +43,9 @@ DEFINE_string(ycsb_hot_pos, "head",
+ DEFINE_uint64(ycsb_hot_ronly_ratio, 50,
+               "Percentage (0..100) of transactions that only read the hot "
+               "row.");
++DEFINE_bool(ycsb_hot_reroll_cold_on_abort, false,
++            "Re-draw cold operations on abort while keeping the hot operation "
++            "unchanged.");
+ #if CCBENCH_TRACE
+ DEFINE_string(ycsb_trace_dir, "",
+               "Directory path to write execution trace TSV files when "
+@@ -58,6 +61,7 @@ DECLARE_bool(ycsb_hot_workload);
+ DECLARE_uint64(ycsb_hot_num);
+ DECLARE_string(ycsb_hot_pos);
+ DECLARE_uint64(ycsb_hot_ronly_ratio);
++DECLARE_bool(ycsb_hot_reroll_cold_on_abort);
+ #if CCBENCH_TRACE
+ DECLARE_string(ycsb_trace_dir);
+ #endif
+@@ -165,20 +169,16 @@ inline static std::uint64_t ycsbUniformBelow(Xoroshiro128Plus& rnd,
+  * The hot row operation is placed at pro[0] (head) or pro[K - 1] (tail).
+  * `pro` is never sorted, even under KEY_SORT, to keep that position.
+  *
+- * @return the transaction type (HotWrite / HotRead).
++ * fillHotProcedure() rebuilds `pro` from the given hot row operation `hot`
++ * and K - 1 freshly drawn cold row operations.
+  */
+-inline static TxType makeHotProcedure(std::vector<Procedure>& pro,
+-                                      Xoroshiro128Plus& rnd,
+-                                      const bool hot_at_tail) {
++inline static void fillHotProcedure(std::vector<Procedure>& pro,
++                                    Xoroshiro128Plus& rnd, const Procedure hot,
++                                    const bool hot_at_tail) {
+   const std::uint64_t ope_num = FLAGS_ycsb_max_ope;
+   const std::uint64_t hot_num = FLAGS_ycsb_hot_num;
+   const std::uint64_t cold_num = FLAGS_ycsb_tuple_num - hot_num;
+-
+-  const std::uint64_t hot_key = ycsbUniformBelow(rnd, hot_num);
+-  const bool hot_ronly =
+-      ycsbUniformBelow(rnd, 100) < FLAGS_ycsb_hot_ronly_ratio;
+-  const Procedure hot(hot_ronly ? Ope::READ : Ope::READ_MODIFY_WRITE, hot_key);
+-  bool ronly_flag = hot_ronly;
++  bool ronly_flag = hot.ope_ == Ope::READ;
+ 
+   pro.clear();
+   if (!hot_at_tail) pro.push_back(hot);
+@@ -214,10 +214,37 @@ inline static TxType makeHotProcedure(std::vector<Procedure>& pro,
+ 
+   pro.front().ronly_ = ronly_flag;
+   pro.front().wonly_ = false; // every operation reads.
++}
+ 
++/**
++ * Draws a new transaction of the hot/cold extended workload into `pro`.
++ *
++ * @return the transaction type (HotWrite / HotRead).
++ */
++inline static TxType makeHotProcedure(std::vector<Procedure>& pro,
++                                      Xoroshiro128Plus& rnd,
++                                      const bool hot_at_tail) {
++  const std::uint64_t hot_key = ycsbUniformBelow(rnd, FLAGS_ycsb_hot_num);
++  const bool hot_ronly =
++      ycsbUniformBelow(rnd, 100) < FLAGS_ycsb_hot_ronly_ratio;
++  const Procedure hot(hot_ronly ? Ope::READ : Ope::READ_MODIFY_WRITE, hot_key);
++  fillHotProcedure(pro, rnd, hot, hot_at_tail);
+   return hot_ronly ? TxType::HotRead : TxType::HotWrite;
+ }
+ 
++/**
++ * Retry variant of `FLAGS_ycsb_hot_reroll_cold_on_abort`: keeps the hot row
++ * operation of `pro` (same key, operation, position, hence the same
++ * transaction type) and re-draws the K - 1 cold row operations.
++ */
++inline static void rerollColdProcedure(std::vector<Procedure>& pro,
++                                       Xoroshiro128Plus& rnd,
++                                       const bool hot_at_tail) {
++  const Procedure& old_hot = hot_at_tail ? pro.back() : pro.front();
++  fillHotProcedure(pro, rnd, Procedure(old_hot.ope_, old_hot.key_),
++                   hot_at_tail);
++}
++
+ /**
+  * Value update of READ_MODIFY_WRITE in the hot/cold extended workload:
+  * treat the leading bytes of the value as a counter and increment it, so
+@@ -427,8 +454,18 @@ public:
+    * Unlike run(), an aborted transaction is retried with the very same
+    * `tx.pro_set_` (same keys, operations, order and transaction type)
+    * until it commits; only the benchmark quit signal ends the retry.
++   * With `FLAGS_ycsb_hot_reroll_cold_on_abort`, each retry keeps the hot
++   * row operation but re-draws the cold row operations instead.
+    * Commits and aborts are also counted per transaction type.
+    */
++  /// Re-draws the cold row operations of `tx.pro_set_` before a retry
++  /// (`FLAGS_ycsb_hot_reroll_cold_on_abort`).
++  template <typename TxExecutor>
++  void rerollCold(TxExecutor& tx) {
++    rerollColdProcedure(tx.pro_set_, rnd_, hot_at_tail_);
++    tx.is_ronly_ = tx.pro_set_.front().ronly_;
++  }
++
+   template <typename TxExecutor, typename TransactionStatus>
+   void runHot(TxExecutor& tx) {
+ #if ADD_ANALYSIS
+@@ -537,6 +574,7 @@ public:
+ #if ADD_ANALYSIS
+         ++tx.result_->local_early_aborts_;
+ #endif
++        if (FLAGS_ycsb_hot_reroll_cold_on_abort) rerollCold(tx);
+         continue;
+       }
+ 
+@@ -547,6 +585,7 @@ public:
+ #endif
+         ++tx.result_->local_abort_counts_;
+         ++tx.result_->local_abort_counts_per_tx_[tx_type];
++        if (FLAGS_ycsb_hot_reroll_cold_on_abort) rerollCold(tx);
+         continue;
+       }
+ #if CCBENCH_TRACE
+@@ -695,6 +734,8 @@ public:
+       cout << "#FLAGS_ycsb_hot_pos:\t" << FLAGS_ycsb_hot_pos << endl;
+       cout << "#FLAGS_ycsb_hot_ronly_ratio:\t" << FLAGS_ycsb_hot_ronly_ratio
+            << endl;
++      cout << "#FLAGS_ycsb_hot_reroll_cold_on_abort:\t"
++           << FLAGS_ycsb_hot_reroll_cold_on_abort << endl;
+     }
+   }
+ };
+-- 
+2.34.1
+

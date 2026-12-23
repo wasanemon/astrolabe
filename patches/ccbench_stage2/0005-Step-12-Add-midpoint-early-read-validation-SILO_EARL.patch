@@ -1,0 +1,137 @@
+From 937d5b07d35bf9a05ffa85fb7cf3f0c1110413f1 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 06:12:00 +0900
+Subject: [PATCH 05/16] Step 12: Add midpoint early read validation
+ (SILO_EARLY_VALIDATION, change D)
+
+---
+ cc/silo/CMakeLists.txt         |  1 +
+ cc/silo/include/transaction.hh | 18 ++++++++++++++++++
+ cc/silo/transaction.cc         | 20 ++++++++++++++++++++
+ cc/silo/util.cc                |  1 +
+ cmake/Options.cmake            |  1 +
+ include/ycsb.hh                | 12 ++++++++++++
+ 6 files changed, 53 insertions(+)
+
+diff --git a/cc/silo/CMakeLists.txt b/cc/silo/CMakeLists.txt
+index e08a480..38601ce 100644
+--- a/cc/silo/CMakeLists.txt
++++ b/cc/silo/CMakeLists.txt
+@@ -7,6 +7,7 @@ ccbench_add_protocol(silo
+     PARTITION_TABLE=${CCBENCH_PARTITION_TABLE}
+     PROCEDURE_SORT=${CCBENCH_PROCEDURE_SORT}
+     SILO_EARLY_LOCK_HOT=${CCBENCH_SILO_EARLY_LOCK_HOT}
++    SILO_EARLY_VALIDATION=${CCBENCH_SILO_EARLY_VALIDATION}
+     SLEEP_READ_PHASE=${CCBENCH_SLEEP_READ_PHASE}
+     WAL=${CCBENCH_WAL}
+     INSERT_READ_DELAY_MS=${CCBENCH_INSERT_READ_DELAY_MS}
+diff --git a/cc/silo/include/transaction.hh b/cc/silo/include/transaction.hh
+index 5034930..0b4769b 100644
+--- a/cc/silo/include/transaction.hh
++++ b/cc/silo/include/transaction.hh
+@@ -194,6 +194,24 @@ public:
+ 
+   bool validationPhase();
+ 
++#if SILO_EARLY_VALIDATION
++  /**
++   * @brief Early read validation (design change D, SILO_EARLY_VALIDATION).
++   *
++   * Checks every row read so far: if the row's version (epoch or tid) is no
++   * longer the one that was read, it sets status_ to aborted and returns
++   * false. A row that is merely locked by another transaction does not fail
++   * the check, and a row this transaction locked through read_early_lock()
++   * is skipped. It takes no lock and changes nothing else; the caller must
++   * end the transaction with abort() when it returns false.
++   *
++   * This is an extra check during the read phase. The commit-time
++   * validationPhase() is unchanged and still decides whether the
++   * transaction may commit.
++   */
++  bool earlyValidation();
++#endif
++
+   void wal(std::uint64_t ctid);
+ 
+   /**
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index f9c88cc..78fc92e 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -424,6 +424,26 @@ void TxExecutor::releaseEarlyLocks() {
+ }
+ #endif // SILO_EARLY_LOCK_HOT
+ 
++#if SILO_EARLY_VALIDATION
++bool TxExecutor::earlyValidation() {
++  Tidword check;
++  for (auto& re : read_set_) {
++#if SILO_EARLY_LOCK_HOT
++    // A row this transaction locked itself cannot have changed.
++    if (holdsEarlyLock(re.rcdptr_)) continue;
++#endif
++    check.obj_ = loadAcquire(re.rcdptr_->tidword_.obj_);
++    // Only a changed version fails; the lock bit is deliberately ignored.
++    if (re.get_tidword().epoch != check.epoch ||
++        re.get_tidword().tid != check.tid) {
++      this->status_ = TransactionStatus::aborted;
++      return false;
++    }
++  }
++  return true;
++}
++#endif // SILO_EARLY_VALIDATION
++
+ Status TxExecutor::scan(const Storage s, std::string_view left_key,
+                         bool l_exclusive, std::string_view right_key,
+                         bool r_exclusive, std::vector<TupleBody*>& result) {
+diff --git a/cc/silo/util.cc b/cc/silo/util.cc
+index 1cb6315..fda4b3e 100644
+--- a/cc/silo/util.cc
++++ b/cc/silo/util.cc
+@@ -167,6 +167,7 @@ void ShowOptParameters() {
+        << ": NO_WAIT_LOCKING_IN_VALIDATION " << NO_WAIT_LOCKING_IN_VALIDATION
+        << ": PARTITION_TABLE " << PARTITION_TABLE << ": PROCEDURE_SORT "
+        << PROCEDURE_SORT << ": SILO_EARLY_LOCK_HOT " << SILO_EARLY_LOCK_HOT
++       << ": SILO_EARLY_VALIDATION " << SILO_EARLY_VALIDATION
+        << ": SLEEP_READ_PHASE " << SLEEP_READ_PHASE
+        << ": VAL_SIZE " << VAL_SIZE << ": WAL " << WAL << ": CCBENCH_TRACE "
+        << CCBENCH_TRACE
+diff --git a/cmake/Options.cmake b/cmake/Options.cmake
+index 7296abc..2d23ed3 100644
+--- a/cmake/Options.cmake
++++ b/cmake/Options.cmake
+@@ -45,6 +45,7 @@ set(CCBENCH_TIMESTAMP_HISTORY             1 CACHE STRING "tictoc")
+ set(CCBENCH_PROCEDURE_SORT                0 CACHE STRING "silo")
+ set(CCBENCH_WAL                           0 CACHE STRING "silo")
+ set(CCBENCH_SILO_EARLY_LOCK_HOT 0 CACHE STRING "silo: early lock on hot row for hot-row writers (change A)")
++set(CCBENCH_SILO_EARLY_VALIDATION 0 CACHE STRING "silo: midpoint early read validation (change D)")
+ set(CCBENCH_TEMPERATURE_RESET_OPT         1 CACHE STRING "mocc")
+ set(CCBENCH_WORKER1_INSERT_DELAY_RPHASE   0 CACHE STRING "cicada")
+ set(CCBENCH_SS2PL_DLR                     1 CACHE STRING "ss2pl: 0=timeout, 1=no-wait")
+diff --git a/include/ycsb.hh b/include/ycsb.hh
+index b02d00a..06fa13d 100644
+--- a/include/ycsb.hh
++++ b/include/ycsb.hh
+@@ -561,6 +561,18 @@ public:
+         } else {
+           ERR;
+         }
++#if defined(SILO_EARLY_VALIDATION) && SILO_EARLY_VALIDATION
++        // Design change D (Silo only): once per attempt, right after the
++        // operation that completes the first half, re-check the rows read
++        // so far and give up now if one of them has already changed.
++        if (tx.pro_set_.size() >= 2 && i + 1 == tx.pro_set_.size() / 2) {
++          if (!tx.earlyValidation() ||
++              tx.status_ == TransactionStatus::aborted) {
++            aborted = true;
++            break;
++          }
++        }
++#endif
+         i++;
+       }
+ 
+-- 
+2.34.1
+

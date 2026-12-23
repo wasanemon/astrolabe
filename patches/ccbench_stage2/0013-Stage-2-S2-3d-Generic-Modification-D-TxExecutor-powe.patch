@@ -1,0 +1,232 @@
+From 49830e04d5253354b2b62a23ed18d8d4f76f8c39 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 19:43:29 +0900
+Subject: [PATCH 13/16] Stage 2 S2-3d: Generic Modification D (TxExecutor
+ power-of-two read_set & node_map early validation)
+
+---
+ cc/silo/include/transaction.hh | 64 ++++++++++++++++++++++++++++++----
+ cc/silo/transaction.cc         | 43 +++++++++++++++++++++++
+ include/ycsb.hh                | 12 -------
+ 3 files changed, 100 insertions(+), 19 deletions(-)
+
+diff --git a/cc/silo/include/transaction.hh b/cc/silo/include/transaction.hh
+index 75b8a70..c5d5cfe 100644
+--- a/cc/silo/include/transaction.hh
++++ b/cc/silo/include/transaction.hh
+@@ -115,6 +115,15 @@ public:
+   bool is_ronly_ = false;
+   bool is_batch_ = false;
+ 
++#if SILO_EARLY_VALIDATION
++  /**
++   * Design change D (SILO_EARLY_VALIDATION): the read set size at which the
++   * next early validation is due, always a power of two (4, 8, 16, ...).
++   * begin() sets it back to 4; checkEarlyValidationMilestone() raises it.
++   */
++  std::size_t next_early_val_milestone_ = 4;
++#endif
++
+ #if CCBENCH_TRACE
+   /**
+    * Execution trace (silo_trace_v2.hh): this worker's trace buffer, or
+@@ -346,13 +355,22 @@ public:
+   /**
+    * @brief Early read validation (design change D, SILO_EARLY_VALIDATION).
+    *
+-   * Checks every row read so far: if the row's version (epoch or tid) is no
+-   * longer the one that was read, it sets status_ to aborted and returns
+-   * false. A row that is merely locked by another transaction does not fail
+-   * the check, and a row this transaction locked through
+-   * read_early_lock_tuple() is skipped. It takes no lock and changes nothing
+-   * else; the caller must end the transaction with abort() when it returns
+-   * false.
++   * Checks everything read so far, and sets status_ to aborted and returns
++   * false at the first mismatch:
++   *  - every row of read_set_: its version (epoch or tid) must still be the
++   *    one that was read. A row that is merely locked by another transaction
++   *    does not fail the check, and a row this transaction locked through
++   *    read_early_lock_tuple() is skipped;
++   *  - every Masstree node of node_map_ (the nodes the scans went through):
++   *    its version must still be the recorded one.
++   * It takes no lock and changes nothing else; the caller must end the
++   * transaction with abort() when it returns false.
++   *
++   * It is called from inside the executor, by
++   * checkEarlyValidationMilestone(): no workload calls it. Both checks are
++   * the ones validationPhase() repeats at commit, on versions that only
++   * ever move forward, so it fails only attempts that could not have
++   * committed.
+    *
+    * This is an extra check during the read phase. The commit-time
+    * validationPhase() is unchanged and still decides whether the
+@@ -396,6 +414,38 @@ public:
+ private:
+   void retire_insert(WriteElement<Tuple>& element);
+ 
++#if SILO_EARLY_VALIDATION
++  /**
++   * @brief Design change D: runs earlyValidation() if the read set has
++   * reached the next power-of-two milestone (4, 8, 16, ... rows).
++   *
++   * read(), scan(), insert(), update() and delete_record() call it first
++   * thing, so the check runs at the start of the operation that follows the
++   * one which brought the read set to the milestone. A transaction that
++   * commits right after its 4th (8th, ...) read therefore pays nothing
++   * here: validationPhase() is about to do the same check. One scan can
++   * step over several milestones; they are all consumed by one validation.
++   * The milestone at least doubles with every validation, so the rows
++   * checked over a whole transaction stay linear in its read set.
++   *
++   * Nothing is checked during reconnaissance, nor once status_ is no
++   * longer inflight.
++   *
++   * @return false iff a validation ran and failed: status_ is then aborted,
++   * and the calling operation must return without doing anything.
++   */
++  [[nodiscard]] bool checkEarlyValidationMilestone() {
++    if (reconnoitering_ || status_ != TransactionStatus::inflight ||
++        read_set_.size() < next_early_val_milestone_) {
++      return true;
++    }
++    while (next_early_val_milestone_ <= read_set_.size()) {
++      next_early_val_milestone_ <<= 1;
++    }
++    return earlyValidation();
++  }
++#endif
++
+   /// One spin-wait for the lock of one row; see lockWaitExpired().
+   struct LockWait {
+     bool started_ = false;
+diff --git a/cc/silo/transaction.cc b/cc/silo/transaction.cc
+index 3f3d3ba..4a56114 100644
+--- a/cc/silo/transaction.cc
++++ b/cc/silo/transaction.cc
+@@ -248,6 +248,10 @@ void TxExecutor::begin() {
+   status_ = TransactionStatus::inflight;
+   max_wset_.obj_ = 0;
+   max_rset_.obj_ = 0;
++#if SILO_EARLY_VALIDATION
++  // Design change D: the read set is empty again.
++  next_early_val_milestone_ = 4;
++#endif
+ #if SILO_EARLY_LOCK_HOT
+   // The previous transaction ended with commit() or abort().
+   assert(early_locks_.empty());
+@@ -270,6 +274,10 @@ void TxExecutor::begin() {
+ // }
+ 
+ Status TxExecutor::insert(Storage s, std::string_view key, TupleBody&& body) {
++#if SILO_EARLY_VALIDATION
++  // Design change D: see checkEarlyValidationMilestone().
++  if (!checkEarlyValidationMilestone()) return Status::ERROR_PREEMPTIVE_ABORT;
++#endif
+ #if ADD_ANALYSIS
+   std::uint64_t start = rdtscp();
+ #endif
+@@ -318,6 +326,10 @@ Status TxExecutor::insert(Storage s, std::string_view key, TupleBody&& body) {
+ }
+ 
+ Status TxExecutor::delete_record(Storage s, std::string_view key) {
++#if SILO_EARLY_VALIDATION
++  // Design change D: see checkEarlyValidationMilestone().
++  if (!checkEarlyValidationMilestone()) return Status::ERROR_PREEMPTIVE_ABORT;
++#endif
+ #if ADD_ANALYSIS
+   std::uint64_t start = rdtscp();
+ #endif
+@@ -441,6 +453,10 @@ void TxExecutor::lockWriteSet() {
+ 
+ Status TxExecutor::read(Storage s, std::string_view key, TupleBody** body,
+                         [[maybe_unused]] ReadIntent intent) {
++#if SILO_EARLY_VALIDATION
++  // Design change D: see checkEarlyValidationMilestone().
++  if (!checkEarlyValidationMilestone()) return Status::ERROR_PREEMPTIVE_ABORT;
++#endif
+ #if ADD_ANALYSIS
+   std::uint64_t start = rdtscp();
+ #endif
+@@ -703,6 +719,18 @@ bool TxExecutor::earlyValidation() {
+       return false;
+     }
+   }
++
++  // The nodes the scans went through, as in validationPhase(): a changed
++  // version means a key was inserted into or removed from a scanned range.
++  // insert() keeps the recorded version current for this transaction's own
++  // INSERTs.
++  for (const auto& [node_ptr, expected_ver] : node_map_) {
++    auto* node = static_cast<MasstreeWrapper<Tuple>::node_type*>(node_ptr);
++    if (node->full_version_value() != expected_ver) {
++      this->status_ = TransactionStatus::aborted;
++      return false;
++    }
++  }
+   return true;
+ }
+ #endif // SILO_EARLY_VALIDATION
+@@ -717,8 +745,14 @@ Status TxExecutor::scan(const Storage s, std::string_view left_key,
+                         bool l_exclusive, std::string_view right_key,
+                         bool r_exclusive, std::vector<TupleBody*>& result,
+                         int64_t limit) {
++  // Before anything can fail: a failed scan always hands back no rows.
+   result.clear();
+ 
++#if SILO_EARLY_VALIDATION
++  // Design change D: see checkEarlyValidationMilestone().
++  if (!checkEarlyValidationMilestone()) return Status::ERROR_PREEMPTIVE_ABORT;
++#endif
++
+   std::vector<Tuple*> scan_res;
+   Masstrees[get_storage(s)].scan(
+       left_key.empty() ? nullptr : left_key.data(), left_key.size(),
+@@ -927,6 +961,10 @@ void TxExecutor::wal(std::uint64_t ctid) {
+ }
+ 
+ Status TxExecutor::update(Storage s, std::string_view key, TupleBody&& body) {
++#if SILO_EARLY_VALIDATION
++  // Design change D: see checkEarlyValidationMilestone().
++  if (!checkEarlyValidationMilestone()) return Status::ERROR_PREEMPTIVE_ABORT;
++#endif
+ #if ADD_ANALYSIS
+   std::uint64_t start = rdtscp();
+ #endif
+@@ -1206,6 +1244,11 @@ void TxExecutor::reconnoiter_end() {
+ #endif
+   read_set_.clear();
+   node_map_.clear();
++#if SILO_EARLY_VALIDATION
++  // Design change D: the read set starts over. No milestone was consumed
++  // during reconnaissance, but one may have been before it began.
++  next_early_val_milestone_ = 4;
++#endif
+   reconnoitering_ = false;
+   begin();
+ }
+diff --git a/include/ycsb.hh b/include/ycsb.hh
+index 271f6b0..0fccee0 100644
+--- a/include/ycsb.hh
++++ b/include/ycsb.hh
+@@ -684,18 +684,6 @@ public:
+         } else {
+           ERR;
+         }
+-#if defined(SILO_EARLY_VALIDATION) && SILO_EARLY_VALIDATION
+-        // Design change D (Silo only): once per attempt, right after the
+-        // operation that completes the first half, re-check the rows read
+-        // so far and give up now if one of them has already changed.
+-        if (tx.pro_set_.size() >= 2 && i + 1 == tx.pro_set_.size() / 2) {
+-          if (!tx.earlyValidation() ||
+-              tx.status_ == TransactionStatus::aborted) {
+-            aborted = true;
+-            break;
+-          }
+-        }
+-#endif
+         i++;
+       }
+ 
+-- 
+2.34.1
+

@@ -1,0 +1,245 @@
+From b53718af2f8ba486c8d49ac44c708810e27aabc5 Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 06:58:49 +0900
+Subject: [PATCH 06/16] Step 13 prep: Add toggleable first/retry attempt
+ duration recording (-ycsb_record_attempt_timings)
+
+---
+ cc/silo/ycsb_silo.cc |   9 ++++
+ include/ycsb.hh      | 112 +++++++++++++++++++++++++++++++++++++++++++
+ 2 files changed, 121 insertions(+)
+
+diff --git a/cc/silo/ycsb_silo.cc b/cc/silo/ycsb_silo.cc
+index 259530e..404db7e 100644
+--- a/cc/silo/ycsb_silo.cc
++++ b/cc/silo/ycsb_silo.cc
+@@ -220,6 +220,10 @@ int main(int argc, char* argv[]) try {
+   // One trace buffer per worker; the workers only append to their own.
+   if (!FLAGS_ycsb_trace_dir.empty()) ycsbTraceInit(TotalThreadNum);
+ #endif
++  // One attempt timing record per worker; each worker only updates its own.
++  if (FLAGS_ycsb_hot_workload && FLAGS_ycsb_record_attempt_timings) {
++    ycsbAttemptTimingInit(TotalThreadNum);
++  }
+ 
+   ccbench::run<TxExecutor, TransactionStatus, YcsbWorkload>(
+       TotalThreadNum, opts,
+@@ -251,6 +255,11 @@ int main(int argc, char* argv[]) try {
+         if (thid == 0) trans.epoch_timer_start = rdtscp();
+       });
+ 
++  // All workers have joined: report the attempt timings.
++  if (FLAGS_ycsb_hot_workload && FLAGS_ycsb_record_attempt_timings) {
++    ycsbDisplayAttemptTimings(FLAGS_clocks_per_us);
++  }
++
+ #if CCBENCH_TRACE
+   // All workers have joined: dump the trace for checker/check_trace.
+   if (!FLAGS_ycsb_trace_dir.empty()) writeTrace();
+diff --git a/include/ycsb.hh b/include/ycsb.hh
+index 06fa13d..950e7fc 100644
+--- a/include/ycsb.hh
++++ b/include/ycsb.hh
+@@ -3,6 +3,7 @@
+ #include <cstddef>
+ #include <cstdint>
+ #include <cstring>
++#include <iomanip>
+ #include <string>
+ #include <thread>
+ #include <vector>
+@@ -46,6 +47,9 @@ DEFINE_uint64(ycsb_hot_ronly_ratio, 50,
+ DEFINE_bool(ycsb_hot_reroll_cold_on_abort, false,
+             "Re-draw cold operations on abort while keeping the hot operation "
+             "unchanged.");
++DEFINE_bool(ycsb_record_attempt_timings, false,
++            "Record first-attempt and retry-attempt average duration in the "
++            "hot/cold extended workload.");
+ #if CCBENCH_TRACE
+ DEFINE_string(ycsb_trace_dir, "",
+               "Directory path to write execution trace TSV files when "
+@@ -62,6 +66,7 @@ DECLARE_uint64(ycsb_hot_num);
+ DECLARE_string(ycsb_hot_pos);
+ DECLARE_uint64(ycsb_hot_ronly_ratio);
+ DECLARE_bool(ycsb_hot_reroll_cold_on_abort);
++DECLARE_bool(ycsb_record_attempt_timings);
+ #if CCBENCH_TRACE
+ DECLARE_string(ycsb_trace_dir);
+ #endif
+@@ -361,12 +366,73 @@ inline std::uint64_t ycsbTraceCounter([[maybe_unused]] const char (&val)[N]) {
+ }
+ #endif // CCBENCH_TRACE
+ 
++/**
++ * Attempt durations of the hot/cold extended workload, recorded only with
++ * `FLAGS_ycsb_record_attempt_timings`. An attempt is one `tx.begin()` up to
++ * the end of its commit or abort; the first attempt of a transaction and
++ * its retries are accumulated separately. Owned by one worker thread and
++ * cache-line aligned so that neighbouring threads do not false-share.
++ */
++struct alignas(CACHE_LINE_SIZE) YcsbAttemptTiming {
++  std::uint64_t first_count_ = 0;
++  std::uint64_t first_cycles_ = 0;
++  std::uint64_t retry_count_ = 0;
++  std::uint64_t retry_cycles_ = 0;
++};
++
++/// Per-thread attempt timings, indexed by thread id. Sized by
++/// ycsbAttemptTimingInit() before the workers start, never resized
++/// afterwards.
++inline std::vector<YcsbAttemptTiming> YcsbAttemptTimings;
++
++/// Allocates one timing record per worker thread. Must be called before
++/// the workers start when `FLAGS_ycsb_record_attempt_timings` is set.
++inline void ycsbAttemptTimingInit(std::size_t thread_num) {
++  YcsbAttemptTimings.clear();
++  YcsbAttemptTimings.resize(thread_num);
++}
++
++/// Prints the attempt timings summed over all threads. Call after every
++/// worker has joined.
++inline void ycsbDisplayAttemptTimings(std::size_t clocks_per_us) {
++  YcsbAttemptTiming total;
++  for (const YcsbAttemptTiming& t : YcsbAttemptTimings) {
++    total.first_count_ += t.first_count_;
++    total.first_cycles_ += t.first_cycles_;
++    total.retry_count_ += t.retry_count_;
++    total.retry_cycles_ += t.retry_cycles_;
++  }
++  const auto avg_ns = [clocks_per_us](std::uint64_t cycles,
++                                      std::uint64_t count) {
++    if (count == 0 || clocks_per_us == 0) return 0.0;
++    return static_cast<double>(cycles) * 1000.0 /
++           (static_cast<double>(count) * static_cast<double>(clocks_per_us));
++  };
++  const std::ios_base::fmtflags flags = std::cout.flags();
++  const std::streamsize precision = std::cout.precision();
++  std::cout << std::fixed << std::setprecision(2);
++  std::cout << "first_attempt_counts_:\t" << total.first_count_ << std::endl;
++  std::cout << "first_attempt_total_cycles_:\t" << total.first_cycles_
++            << std::endl;
++  std::cout << "first_attempt_avg_ns:\t"
++            << avg_ns(total.first_cycles_, total.first_count_) << std::endl;
++  std::cout << "retry_attempt_counts_:\t" << total.retry_count_ << std::endl;
++  std::cout << "retry_attempt_total_cycles_:\t" << total.retry_cycles_
++            << std::endl;
++  std::cout << "retry_attempt_avg_ns:\t"
++            << avg_ns(total.retry_cycles_, total.retry_count_) << std::endl;
++  std::cout.flags(flags);
++  std::cout.precision(precision);
++}
++
+ class YcsbWorkload {
+ public:
+   Xoroshiro128Plus rnd_;
+   FastZipf zipf_;
+   // Cached `FLAGS_ycsb_hot_pos == "tail"` (hot/cold extended workload only).
+   bool hot_at_tail_ = false;
++  // Cached `FLAGS_ycsb_hot_workload && FLAGS_ycsb_record_attempt_timings`.
++  bool record_timings_ = false;
+ #if CCBENCH_TRACE
+   // Cached `!FLAGS_ycsb_trace_dir.empty()`.
+   bool trace_enabled_ = false;
+@@ -377,6 +443,15 @@ public:
+     FastZipf zipf(&rnd_, FLAGS_ycsb_zipf_skew, FLAGS_ycsb_tuple_num);
+     zipf_ = zipf;
+     hot_at_tail_ = FLAGS_ycsb_hot_workload && FLAGS_ycsb_hot_pos == "tail";
++    record_timings_ =
++        FLAGS_ycsb_hot_workload && FLAGS_ycsb_record_attempt_timings;
++    if (record_timings_ && YcsbAttemptTimings.empty()) {
++      cout << "FLAGS_ycsb_record_attempt_timings is set, but this binary did "
++              "not call ycsbAttemptTimingInit(): attempt timings are not "
++              "supported by it."
++           << endl;
++      ERR;
++    }
+ #if CCBENCH_TRACE
+     trace_enabled_ = !FLAGS_ycsb_trace_dir.empty();
+     if (trace_enabled_ && YcsbTraceBuffers.empty()) {
+@@ -466,6 +541,24 @@ public:
+     tx.is_ronly_ = tx.pro_set_.front().ronly_;
+   }
+ 
++  /// Adds one finished attempt (started at `start_tsc`) to this thread's
++  /// timings (`FLAGS_ycsb_record_attempt_timings`). An attempt that the
++  /// benchmark quit signal may have cut short is not counted.
++  template <typename TxExecutor>
++  void recordAttemptTiming(TxExecutor& tx, const bool is_retry,
++                           const std::uint64_t start_tsc) {
++    if (loadAcquire(tx.quit_)) return;
++    const std::uint64_t attempt_cycles = rdtscp() - start_tsc;
++    YcsbAttemptTiming& timing = YcsbAttemptTimings[tx.thid_];
++    if (is_retry) {
++      ++timing.retry_count_;
++      timing.retry_cycles_ += attempt_cycles;
++    } else {
++      ++timing.first_count_;
++      timing.first_cycles_ += attempt_cycles;
++    }
++  }
++
+   template <typename TxExecutor, typename TransactionStatus>
+   void runHot(TxExecutor& tx) {
+ #if ADD_ANALYSIS
+@@ -478,11 +571,17 @@ public:
+ #endif
+     tx.is_ronly_ = tx.pro_set_.front().ronly_;
+ 
++    // Attempt timing (`record_timings_`): false for the first attempt of
++    // this transaction, true for every retry.
++    bool is_retry = false;
++    std::uint64_t attempt_start_tsc = 0;
++
+     for (;;) {
+       if (tx.isLeader()) { tx.leaderWork(); }
+ 
+       if (loadAcquire(tx.quit_)) return;
+ 
++      if (record_timings_) attempt_start_tsc = rdtscp();
+       tx.begin();
+ #if CCBENCH_TRACE
+       // One attempt per tx.begin(): a retry gets a new attempt id.
+@@ -578,6 +677,10 @@ public:
+ 
+       if (aborted) {
+         tx.abort();
++        if (record_timings_) {
++          recordAttemptTiming(tx, is_retry, attempt_start_tsc);
++        }
++        is_retry = true;
+ #if CCBENCH_TRACE
+         if (trace != nullptr) trace->endAttempt(attempt_id, 'A');
+ #endif
+@@ -592,6 +695,10 @@ public:
+ 
+       if (!tx.commit()) {
+         tx.abort();
++        if (record_timings_) {
++          recordAttemptTiming(tx, is_retry, attempt_start_tsc);
++        }
++        is_retry = true;
+ #if CCBENCH_TRACE
+         if (trace != nullptr) trace->endAttempt(attempt_id, 'A');
+ #endif
+@@ -600,6 +707,9 @@ public:
+         if (FLAGS_ycsb_hot_reroll_cold_on_abort) rerollCold(tx);
+         continue;
+       }
++      if (record_timings_) {
++        recordAttemptTiming(tx, is_retry, attempt_start_tsc);
++      }
+ #if CCBENCH_TRACE
+       if (trace != nullptr) trace->endAttempt(attempt_id, 'C');
+ #endif
+@@ -748,6 +858,8 @@ public:
+            << endl;
+       cout << "#FLAGS_ycsb_hot_reroll_cold_on_abort:\t"
+            << FLAGS_ycsb_hot_reroll_cold_on_abort << endl;
++      cout << "#FLAGS_ycsb_record_attempt_timings:\t"
++           << FLAGS_ycsb_record_attempt_timings << endl;
+     }
+   }
+ };
+-- 
+2.34.1
+

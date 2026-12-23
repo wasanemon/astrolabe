@@ -1,8 +1,10 @@
 # Astrolabe 段階2（RQ3 本検証）事前登録実験計画書
 
 事前登録日: 2026-12-23（段階2の本測定・モデル学習開始前に固定）  
+測定前改訂（Checkpoint 1 外部監査反映）: 2026-12-23（Sirius 本測定開始前、全実測データ未取得の状態で固定）  
 準拠文書: [docs/astrolabe.md](./astrolabe.md), [AGENTS.md](../AGENTS.md)  
-外部設計監査: [astra63_stage2_audit.md](../results/stage2_design_audit/astra63_stage2_audit.md), [fable52_stage2_audit.md](../results/stage2_design_audit/fable52_stage2_audit.md)
+外部設計監査（初期計画時）: [astra63_stage2_audit.md](../results/stage2_design_audit/astra63_stage2_audit.md), [fable52_stage2_audit.md](../results/stage2_design_audit/fable52_stage2_audit.md)  
+外部実装・簡素化監査（Checkpoint 1）: [astra63_checkpoint1_audit.md](../results/stage2_checkpoint1_audit/astra63_checkpoint1_audit.md), [fable52_checkpoint1_audit.md](../results/stage2_checkpoint1_audit/fable52_checkpoint1_audit.md)
 
 ---
 
@@ -13,34 +15,41 @@
 段階2では、段階1の限界であった「YCSB 専用フラグへの依存」「単一競合型」「固定スレッド数（CPU 非飽和）」をすべて撤廃し、**スキーマ非依存の汎用 5 設計変更（32 通り）** と **`none` 実行時競合プロファイルのみからなる汎用特徴量** を用いて、次の **「未知」の 3 段階 × 一般化の 3 軸** を検証する。
 
 1. **未知の段階 I（同族パラメータ外挿）**: 合成 4 競合型の未知設定 16 種（[stage2_synth_val_16.csv](../workloads/stage2_synth_val_16.csv)）
-2. **未知の段階 II（競合の型のまるごと除外: Leave-One-Contention-Type-Out, LOCTO）**: 合成 4 競合型（`single_hot`, `multi_hot`, `zipf_skew`, `long_read_mixed`）のうち 1 型を学習から完全に除いた 3 型学習モデルによる、除外した競合型の予測
+2. **未知の段階 II（競合の型のまるごと除外: Leave-One-Contention-Type-Out, LOCTO）**: 合成 4 競合型（`single_hot`, `multi_hot`, `zipf_skew`, `long_read_mixed`）のうち 1 型を学習・モデル選択から完全に除いた 3 型学習モデルによる、除外した競合型の予測
 3. **未知の段階 III（別ベンチマークへのゼロショット転移）**: 学習・ハイパーパラメータ調整に一切使用しない実アプリケーションベンチマーク **`TPC-C`**（8 条件）および **`BoMB`**（HTAP 型部品表ベンチマーク、4 条件）（[stage2_holdout_real_12.csv](../workloads/stage2_holdout_real_12.csv)）
 
 ---
 
 ## 2. スキーマ非依存の汎用 5 設計変更（32 通り = $\{0,1\}^5$）
 
-土台は CCBench の **Silo** とし、32 通りすべてのビルドで `Tuple` 構造体のメモリレイアウト（`Tidword tidword_` + 64-bit `Epotemp epotemp_` + `TupleBody body_`）を完全同一に保つ。また、段階1の共有適応型 `CCBENCH_BACK_OFF` は全 32 通りで `0`（無効）に固定する。
+土台は CCBench の **Silo** とし、32 通りすべてのビルドで `Tuple` 構造体のメモリレイアウト（`Tidword tidword_` + 64-bit `Epotemp epotemp_` + `TupleBody body_`）および `ReadElement` / `WriteElement` のフラグレイアウト（`early_locked_`, `intent_`）を完全同一に保つ。楽観的読取およびコミット時書込の共有ペイロード転送は、C++ メモリモデル上のデータ競合を排除するため全 32 通り共通の word-wise `relaxed` 原子ロード／ストア＋`acquire` フェンスで行う。また、段階1の共有適応型 `CCBENCH_BACK_OFF` は全 32 通りで `0`（無効）、`CCBENCH_VAL_SIZE` は `8`（64-bit ペイロード）に固定する。
 
 | 記号 | CMake / コンパイルスイッチ | OFF (`0`: 基準 `none`) | ON (`1`: 変更あり) |
 | --- | --- | --- | --- |
 | **A** | `SILO_EARLY_LOCK_HOT` (`0`/`1`) | 更新意図宣言を無視し、全読取を楽観的読取＋コミット時ロックで行う | `ReadIntent::ForUpdate` 付きポイント読取のうち、行ごとの動的競合温度 $T_{\text{eff}} \ge \tau$（$\tau = 4$ 競合/epoch）の高温行を読取前に排他ロックする |
-| **B** | `NO_WAIT_LOCKING_IN_VALIDATION` (`1`=OFF / `0`=ON) | 書込ロック競合（`A` の先行ロックおよびコミット時 `lockWriteSet()`）で即時中断する | 書込ロック競合時にスピン待機する（カノニカル順序デッドロック防止規則付き） |
-| **C** | `SILO_LOCAL_BACKOFF` (`0`/`1`) | 中断後の待機なし | 競合中断時に全ロック解放後、スレッド局所ジッタ付き打ち切り指数バックオフ $t \sim U(0, \min(t_{\max}, t_0 2^k))$（$t_0 = 2\,\mu\text{s},\, t_{\max} = 256\,\mu\text{s}$、コミット時 $k \leftarrow 0$、業務意図ロールバック除外）を行う |
-| **D** | `SILO_EARLY_VALIDATION` (`0`/`1`) | 検証はコミット時 `validationPhase()` のみ | `TxExecutor` 内部で `read_set_` 要素数が $4, 8, 16, 32, \dots$（2 の冪）に到達した直後の次操作開始時に、`read_set_` の版（`epoch`/`tid`、自身の先行ロック行を除外、他者 `lock` ビット単独は無視）と範囲走査 `node_map_` の節点版数を早期検証する |
-| **E** | `SILO_READER_NO_WAIT` (`0`/`1`) | `read_internal()`（通常読取および `scan`）で他者がロック中の既存行に遭遇した際、ロック解放までスピン待機する（カノニカル順序デッドロック防止規則付き） | `read_internal()` で他者がロック中の既存行に遭遇した際、待機せず即座に中断する（`status_ = aborted`） |
+| **B** | `NO_WAIT_LOCKING_IN_VALIDATION` (`1`=OFF / `0`=ON) | 書込ロック競合（`A` の先行ロックおよびコミット時 `lockWriteSet()`）で即時中断する | 書込ロック競合時にスピン待機する（2層カノニカル順序デッドロック防止規則付き） |
+| **C** | `SILO_LOCAL_BACKOFF` (`0`/`1`) | 中断後の待機なし | 競合中断時に全ロック解放後、スレッド局所ジッタ付き打ち切り指数バックオフ $t \sim U(0, \min(t_{\max}, t_0 2^k))$（$t_0 = 2\,\mu\text{s},\, t_{\max} = 256\,\mu\text{s}$、`_mm_pause()` による `rdtscp` スピン待機、コミットおよび業務意図ロールバック時 $k \leftarrow 0$）を行う |
+| **D** | `SILO_EARLY_VALIDATION` (`0`/`1`) | 検証はコミット時 `validationPhase()` のみ | `TxExecutor` 内部で `read_set_` 要素数が $4, 8, 16, 32, \dots$（2 の冪マイルストーン）以上に達した後の次操作（`read_with_intent`, `update`, および `scan` ループ内の各行読取直前）で、`read_set_` の版（`epoch`/`tid`、自身の先行ロック行を除外、他者 `lock` ビット単独は無視）と範囲走査 `node_map_` の節点版数（`full_version_value()`）を早期検証する |
+| **E** | `SILO_READER_NO_WAIT` (`0`/`1`) | `read_internal()`（通常読取および `scan`）で他者がロック中の既存行に遭遇した際、ロック解放までスピン待機する（2層カノニカル順序デッドロック防止規則付き） | `read_internal()` で他者がロック中の既存行に遭遇した際、待機せず即座に中断する（`status_ = aborted`） |
 
 ### 2.1 変更仕様の厳密な補足
 
 1. **機械的な更新意図宣言（`ReadIntent::ForUpdate`）**:
-   - 同一トランザクション手続き内で、読取直後に同一 `(Storage, key)` に対して無条件に `tx.update()` を発行する Read-Modify-Write ポイント読取のみに機械的に `ReadIntent::ForUpdate` を付与する（拡張 YCSB の `READ_MODIFY_WRITE`、`TPC-C` の `NewOrder::{District, Stock}`・`Payment::{Warehouse, District, Customer}`・`Delivery::{Order, Customer}`、`BoMB` の `UpdateMaterialCostMaster::MaterialCostMaster` および `upsert_item_manufacturing_master`）。それ以外のすべてのポイント読取および `scan()` は既定値 `ReadIntent::ReadOnly` とする。ホットキー判定やテーブル名分岐はワークロード側・CC 側の双方に一切置かない。
+   - 同一トランザクション手続き内で、読取直後に同一 `(Storage, key)` に対して無条件に `tx.update()` を発行する Read-Modify-Write ポイント読取のみに機械的に `ReadIntent::ForUpdate` を付与する：
+     - 拡張 YCSB: `READ_MODIFY_WRITE` 操作
+     - `TPC-C`: `NewOrder::{District, Stock}`, `Payment::{Warehouse, District, Customer}`, `Delivery::{Order, Customer}`
+     - `BoMB`: 実効箇所は `UpdateMaterialCostMaster::MaterialCostMaster`（`S1`）（※未呼出ヘルパ `upsert_item_manufacturing_master` にも機械的規則として付与されているが実行時には呼ばれない）
+   - それ以外のすべてのポイント読取および `scan()` は既定値 `ReadIntent::ReadOnly` とする。ホットキー判定やテーブル名分岐はワークロード側・CC 側の双方に一切置かない。
    - 先行ロック所有判定は段階1の線形探索 `holdsEarlyLock()` を廃し、`ReadElement` / `WriteElement` の `early_locked_` フラグで $O(1)$ 判定とする。
-2. **温度更新規則（`A=1` のみ有効）**:
-   - `A=1` において `read_early_lock()`・`lockWriteSet()` でロック競合に遭遇した行、および `validationPhase()`・`earlyValidation()` で版不一致または他者ロックにより失敗した行の `epotemp_` を原子的に加算する（40 ms エポック進行時は経過エポック数 $\Delta e$ に対し `temp >> min(31, \Delta e)` で指数減衰し、上限 `TEMP_MAX = 20`、発火閾値 $\tau = 4$ に固定）。
-3. **2層カノニカル順序デッドロック防止規則（`B=1` および `E=0` の共通安全条件）**:
-   - 複数ホット行・`TPC-C`・`BoMB` での無言デッドロック（`quit_` までの永久スピン）を防ぎつつ単一行・昇順ロックでの `AB` 待機行列を阻害しないため、現在 `TxExecutor` が保持している全ロック（先行ロックおよび `lockWriteSet()` 取得済み接頭辞）の最大 `(Storage, key)` と要求対象 `(s, key)` を比較する：
-     - **順方向待機**（保持ロックなし、または全保持ロック $< (s, key)$）：循環待機が数学的に発生しないため、緊急ウォッチドッグ上限 $5{,}000\,\mu\text{s}$（5 ms）まで待機を許可する。
-     - **逆方向待機**（いずれかの保持ロック $\ge (s, key)$）：循環待機の可能性があるため、最大 $50\,\mu\text{s}$ スピンしても解放されなければクリーンに中断し、診断カウンタ `local_wait_timeout_aborts_` を加算する。
+2. **近似競合温度の単調更新規則（`A=1` のみ有効）**:
+   - `A=1` において `read_early_lock_tuple()`・`lockWriteSet()` でロック競合に遭遇した行、および `validationPhase()`・`earlyValidation()` で版不一致または他者ロックにより失敗した行の `epotemp_` を加算する。
+   - 40 ms エポック進行時は単調エポック $e_{\text{eff}} = \max(\text{GlobalEpoch}, \text{old.epoch})$ を用いて経過エポック数 $\Delta e$ に対し `temp >> min(31, \Delta e)` で指数減衰させる（エポック逆行を禁止）。温度語自体の CAS 競合によるスピンを防ぐため最大試行回数は `kTempBumpMaxAttempts = 4`（失敗時は加算を捨てる近似カウンタ、また既に `(TEMP_MAX=20, e_eff)` に飽和している場合はキャッシュライン無効化を避けるため CAS を発行しない）、発火閾値は $\tau = 4$ に固定する。
+3. **2層カノニカル順序デッドロック防止規則と診断出力（`B=1` および `E=0` 共通）**:
+   - 現在 `TxExecutor` が保持している全既存行ロック（先行ロックおよび `lockWriteSet()` 取得済み接頭辞；未コミット新規 `INSERT` 行は除外）の `(Storage, key)` と要求対象 `(s, key)` を比較し、32 スピンごとに `rdtscp()` で経過時間を検査する：
+     - **順方向待機**（保持ロックなし、または全保持ロック $< (s, key)$）：緊急ウォッチドッグ上限 $5{,}000\,\mu\text{s}$（5 ms）まで待機を許可する。
+     - **逆方向待機**（いずれかの保持ロック $\ge (s, key)$）：循環待機の可能性があるため、最大 $50\,\mu\text{s}$ スピンしても解放されなければクリーンに中断する。
+   - 全 32 ビルド・全ベンチマーク実行の終了時に、ワーカー局所カウンタの合計として以下の 4 診断値を無条件に出力して記録する：
+     `silo_wait_timeout_aborts`（待機上限到達による中断回数）、`silo_early_val_checks`（`D` 早期検証実行回数）、`silo_early_val_aborts`（`D` 早期検証による中断回数）、`silo_final_global_epoch`（終了時グローバルエポック）。
 
 ---
 
@@ -48,113 +57,133 @@
 
 1. **`A`（動的先行ロック）と `B`（書込待機）**:
    - 単一・少数ホット行かつ更新比率が高く順方向アクセス（`single_hot`, `multi_hot[canonical]`）では、`A+B` が無駄な投機実行と再試行を排他待ち行列に変換して大幅な正の効果（超加法的シナジー）を生む。
-   - 一方、競合行の読取専用比率が高い条件（`conflict_ReadOnly_share` 大）や長時間の読取・走査トランザクションが混在する条件（`long_read_mixed`, `BoMB`）では、`A` が長時間排他ロックを保持して読取側を阻害し負に反転する。
-   - **Agrawal (1987) 型 CPU 資源競合による反転**: 物理コア非飽和（`threads <= cpu_cap`）ではスピン待機 `B=1`（特に `AB`）が得になりやすいが、**CPU 過飽和（`threads=96, cpu_cap=48`）** ではスピン待機スレッドがロック保持者の CPU 時間を奪うため、`B` の利得が縮小または負に反転し、ロック解放後に CPU を譲る `C`（バックオフ）との優劣が入れ替わる。
-2. **`C`（スレッド局所指数バックオフ）**:
-   - `B=0` の高競合更新下で連続衝突を分散して正に働く一方、`AB` の順方向待機行列が成立している非飽和環境では不要な休止遅延により `A×B×C`（または `A×C`）の負の相互作用を示す。CPU 過飽和や逆方向複数ロック競合（`multi_hot[random]`）では再試行嵐を抑えて正に寄与する。
+   - 一方、競合行の読取専用比率が高い条件（`conflict_readonly_share` 大）や長時間の読取・走査トランザクションが混在する条件（`long_read_mixed`, `BoMB`）では、`A` が長時間排他ロックを保持して読取側を阻害し負に反転する。
+   - **実行環境 `(threads, cpu_cap)` との相互作用**: 非過飽和環境（`threads == cpu_cap`）ではスピン待機 `B=1`（特に `AB`）が得になりやすいが、**過飽和環境（`threads=96, cpu_cap=48`、2 NUMA ドメインへの 96 スレッド多重配置）** ではロック保持者のプリエンプションおよびスピン待機とのコア競合により `B` の利得が縮小または負に反転しやすい（※ `(96, 96)` と `(96, 48)` の間では CPU 過飽和度と使用 NUMA ノード数 `4 vs 2` が同時に変化するため、解釈は「過飽和 2-NUMA 環境条件との関連」として記述し、単一因子の厳密な因果分離は主張しない）。
+2. **`C`（スレッド局所ジッタ付きバックオフ）**:
+   - `C` は `_mm_pause()` によるビジーウェイトであり OS スケジューラへ CPU を譲渡（`sched_yield`）するものではないが、**全ロック解放後の再試行間隔をランダムに分散し、ホット行 `tidword_` キャッシュラインへの同時 CAS・コヒーレンス嵐を抑制する**機構として働く。
+   - `B=0` の高競合更新下や逆方向複数ロック競合（`multi_hot[random]`, 高競合 `zipf_skew`）では連続衝突を分散して正に働く一方、`AB` の順方向待機行列が成立している環境では不要な休止遅延により負の相互作用（`A×C` / `A×B×C`）を示す。
 3. **`D`（冪乗マイルストーン早期検証）**:
-   - 短トランザクション（読取数 $\le 4$）では発火せず効果 $\approx 0$、読取数が多いが競合が末尾のみの条件では検証オーバーヘッドで微小な負、**前半でホット行・走査節点を読んだ後に長い読取を続ける条件**（`single_hot[head, ops=32]`, `long_read_mixed`, `TPC-C` `NewOrder`/`StockLevel`, `BoMB` `L1`）では無駄な後半読取を打ち切って正に寄与する。
+   - 読取のみ 4 件以下で即コミットする短トランザクションでは発火せず効果 $\approx 0$ となる（なお 4 件目が RMW の場合は 4 件目の `update()` 直前に 1 回発火する）。読取数が多いが競合が末尾のみの条件では検証オーバーヘッドおよび Masstree 節点ロックの一時変化検知により微小な負となり得る一方、**前半でホット行・走査節点を読んだ後に長いポイント読取または長距離 `scan()` を続ける条件**（`single_hot[head, ops=32]`, `long_read_mixed`［`use_scan=1` の走査途中発火を含む］, `TPC-C` `NewOrder`/`StockLevel`, `BoMB` `L1`）では無駄な後半読取を打ち切って正に寄与する。
 4. **`E`（読取ロック競合時の即時中断）**:
    - `A=0` ではコミット時のロック保持が極めて短いため、`E=1` は「直後に解放されるロックで即中断する」分だけゼロ〜微小な負となる。
-   - `A=1` かつ逆方向複数ロック（`multi_hot[random]`）のように、**読取側自身が先行ロックを保持したまま他者の先行ロック行を読む条件**では、`E=0` の $50\,\mu\text{s}$ 待機が自身の保持ロックを長引かせるのに対し、`E=1` が即座に中断・解放してデッドロック待ち時間を削り正の相互作用（`A×E`）を生む。
+   - `A=1` かつ逆方向複数ロック（`multi_hot[random]`）や読取・更新混在下で、**読取側自身が先行ロックを保持したまま他者の先行ロック行を読む条件**では、`E=0` の $50\,\mu\text{s}$ 待機が自身の保持ロックを長引かせるのに対し、`E=1` が即座に中断・解放して連鎖待機を削り正の相互作用（`A×E`）を生む。
 
 ---
 
-## 4. 24 学習設計 / 8 未知設計の分割と 2 期物理分離スケジュール
+## 4. 24 学習設計 / 8 未知設計の分割、目的変数集約規則、2 期分離スケジュール
 
-$2^{5-1}$ Resolution V（16 通り）は単独変更 $\Delta(\text{none}, d, W)$ の直接観測が 0 となり 3 次相互作用（`ABC, ABE, ACE`）が 2 次項と完全交絡するため採用しない（外部監査 §3）。代わりに以下の **24 学習設計 / 8 未知設計** に固定する。
+### 4.1 24 学習設計 / 8 未知設計
 
 - **学習用 24 通り**:
   `none`, `A`, `B`, `C`, `D`, `E`, `AB`, `AC`, `AE`, `BC`, `BD`, `CD`, `CE`, `DE`, `ABC`, `ABD`, `ABE`, `ACE`, `BCD`, `BCE`, `CDE`, `ACDE`, `BCDE`, `ABCDE`
-  （2 次モデル計画行列ランク `16/16`、`ABC, ABE, ACE` 追加時ランク `19/19`、残差自由度 `8`、学習内の直接 $\Delta$ 比較対 `46` 本［各変更 9〜10 本］）
+  - 主モデル（主効果 5 ＋ 2 次相互作用 10 ＝ 15 項、`none` 切片固定後）の計画行列ランク `15/15`（切片込み `16/16`）、残差自由度 `23 - 15 = 8`。
+  - 感度分析用 18 項モデル（＋`ABC, ABE, ACE`）のランク `18/18`（切片込み `19/19`）、残差自由度 `23 - 18 = 5`。
+  - 学習内の直接単一変更 $\Delta$ 比較対 `46` 本（各変更 9〜10 本）。
 - **未知（ホールドアウト）8 通り**:
   `AD`, `BE`, `ACD`, `ADE`, `BDE`, `ABCD`, `ABCE`, `ABDE`
-  （学習↔未知の境界 $\Delta$ 比較対 `28` 本、未知設計同士の純粋 $\Delta$ 比較対 `6` 本［全変更 A〜E を網羅］）
+  - 学習↔未知の境界 $\Delta$ 比較対 `28` 本、未知設計同士の純粋 $\Delta$ 比較対 `6` 本（全変更 A〜E を網羅）。
 
-### リークを物理的に遮断する 2 期測定スケジュール
+### 4.2 3 反復の目的変数集約規則（外れ値除去なし）
 
-1. **第 1 期測定（凍結前・Sirius ジョブ 1）**:
-   - [stage2_synth_train_48.csv](../workloads/stage2_synth_train_48.csv)（4 競合型 × 12 種 = 48 種）について、**特徴量計測専用 `none` 実行**（`-record_baseline_features=true`、3 反復）と、**計装オフの目的変数用 24 学習設計**（各 3 反復、反復ごとに 24 通りの順序を独立乱数シャッフル、各 5 秒）のみを測定する。
-   - この時点では、未知 8 設計・未知合成 16 種・`TPC-C`・`BoMB` の性能測定データはディスク上に存在しない。
-2. **予測器の学習・交差検証・凍結コミット**:
-   - 第 1 期データのみを用いてモデル選択を行い、以下 **計 5 個の凍結モデル**（SHA256 ハッシュ付き JSON）と評価コードを Git コミットして固定する（以後一切変更しない）：
-     - `frozen_stage2_full48.json`: 合成学習 48 種 × 24 設計すべてで学習した最終モデル（未知設計 8 通り・未知合成 16 種・`TPC-C` 8 条件・`BoMB` 4 条件の評価に使用）
-     - `frozen_stage2_locto_<excluded_family>.json`（4 個）: 4 競合型のうち 1 型（12 種）を完全に除外した残り 3 型（36 種 × 24 設計）のみで学習したモデル（除外した競合型の全 32 設計評価に使用）
-3. **第 2 期測定（凍結後・Sirius ジョブ 2）**:
-   - 学習 48 種の隠した **8 設計**（各 3 反復、各 5 秒）
-   - 未知合成 16 種（[stage2_synth_val_16.csv](../workloads/stage2_synth_val_16.csv)）の特徴量用 `none` ＋ 計装オフ **全 32 設計**（各 3 反復、各 5 秒）
-   - 実ベンチマーク 12 条件（[stage2_holdout_real_12.csv](../workloads/stage2_holdout_real_12.csv)：`TPC-C` 8 条件 ＋ `BoMB` 4 条件）の特徴量用 `none` ＋ 計装オフ **全 32 設計**（各 3 反復、各 5 秒）
-   - 同一ワークロードの全セルは必ず同一物理計算ノード上で測定し、特徴量用 `none` と目的変数分母の `none` は常に別実行とする（共通分母ノイズおよび計装オーバーヘッド混入の排除）。
+- 外れ値の削除や都合の良い反復の選別は一切行わない。
+- 各ワークロード $W$・設計 $c$ について、計装オフ（`-record_baseline_features=false`）の $R = 3$ 反復（各 `extime = 5s`、反復ごとに測定対象設計集合の実行順を独立乱数シャッフル）から得たコミットスループット $\mathrm{TPS}_r(W, c)$ に対し、**対数スループットの算術平均**
+  $$\bar{\ell}(W, c) = \frac{1}{R} \sum_{r=1}^{R} \ln\!\big(\max(1.0,\ \mathrm{TPS}_r(W, c))\big)$$
+  をセル代表値とする。
+- 対 `none` 対数速度比の目的変数は、**同一フェーズ・同一物理計算ノード上で測定した計装オフ `none`** を分母として
+  $$y(W, c) = \bar{\ell}(W, c) - \bar{\ell}(W, \text{none}_{\text{target}})$$
+  と定義する（定義より $y(W, \text{none}) \equiv 0$）。特徴量計測専用 `none`（`-record_baseline_features=true`、3 反復の算術平均特徴ベクトル $\mathbf{z}(W)$）は目的変数 $y$ の分母には一切使用しない。
+- いずれかの実行が非ゼロ終了コード、`#ShowOptParameters()` 不一致、または `total_commits == 0` となった場合は欠測補完せずジョブ異常として停止・調査する。なお `BoMB` では短トランザクションのみによる見かけの高 TPS やエポック進行阻害を防ぐため、種別別コミット数（`L1: UpdateProductCostMaster`, `S1..S5`）および `silo_final_global_epoch` を全実行で記録し、`none` 基準実行で `L1` コミット数が正（$> 0$）かつエポックが正常進行することを確認する（[stage2_holdout_real_12.csv](../workloads/stage2_holdout_real_12.csv) の `S2_R09..S2_R12` は、無制限ループの暗黙 `S5` が `L1` 全件走査対象の `ItemManufacturingMaster` を餓死させる現象を避けるため `l1 + s1 + s2 + s3 + s4 == threads`［`bomb_s5_th = 0`］および実効テーブル規模・`base_product_size_per_factory=1` を測定前に明示設定し、`L1`・`S1`・`S2`・`S4` の全 4 表が 5 秒間で安定して多数回コミット・競合することを確認済み；候補 CC の TPS は一切参照していない。また CSV の `seed=20261224` はワークロード一覧サンプリング用の固定乱数種であり、実行時のワーカー乱数は `Xoroshiro128Plus` 標準の実行時初期化に従う）。
+
+### 4.3 リークとジョブ間ドリフトを同時に防ぐ 2 期測定スケジュール
+
+1. **第 1 期測定（凍結前・Sirius Phase A）**:
+   - [stage2_synth_train_48.csv](../workloads/stage2_synth_train_48.csv)（4 競合型 × 12 種 = 48 種）について、**特徴量計測専用 `none`**（`-record_baseline_features=true`、3 反復）と、**計装オフの目的変数用 24 学習設計**（各 3 反復、各 5 秒）のみを測定する。
+   - この時点では、未知 8 設計・未知合成 16 種・`TPC-C`・`BoMB` の性能測定データは存在しない。
+2. **予測器の学習・入れ子交差検証・凍結コミット**:
+   - 第 1 期データのみを用いて、後述 §5.2 の厳密な分離規則に従い以下 **計 5 個の凍結モデル**（SHA256 ハッシュ付き JSON）と比較ベースライン `(b), (c), (d)` および評価コードを Git コミット＆プッシュして固定する（以後一切変更しない）：
+     - `frozen_stage2_full48.json`: 合成学習 48 種 × 24 設計で学習した最終モデル（未知設計 8 通り・未知合成 16 種・`TPC-C` 8 条件・`BoMB` 4 条件の評価に使用）
+     - `frozen_stage2_locto_<excluded_family>.json`（4 個）: 4 競合型のうち 1 型（12 種）を特徴標準化・モデル選択・ハイパーパラメータ選択・学習のすべてから完全に除外し、残り 3 型（36 種 × 24 設計）のみで構築したモデル
+3. **第 2 期測定（凍結後・Sirius Phase B）**:
+   - **学習 48 種の未知 8 設計（同一ノード `none` 再測定付き）**: ジョブ間・物理ノード間のドリフト混入を防ぐため、各ワークロードを単一物理ノード上で **計装オフ `none`（分母用）＋ドリフト監査用既知設計 `AB` ＋未知 8 設計の計 10 設計 × 3 反復** で測定する。未知 8 設計の $y_{\text{B}}(W, c)$ は同一ノード上の Phase B `none` を分母とし、併せて $|\bar{y}_{\text{B}}(W, \text{AB}) - \bar{y}_{\text{A}}(W, \text{AB})|$ により期をまたぐ再現性を検証・報告する。
+   - **未知合成 16 種**（[stage2_synth_val_16.csv](../workloads/stage2_synth_val_16.csv)）の特徴量用 `none`（3 反復）＋計装オフ **全 32 設計**（各 3 反復、同一ワークロードは同一物理ノード上で完結）
+   - **実ベンチマーク 12 条件**（[stage2_holdout_real_12.csv](../workloads/stage2_holdout_real_12.csv)：`TPC-C` 8 条件 ＋ `BoMB` 4 条件［`bomb_s5_th = 0` を明示］）の特徴量用 `none`（3 反復）＋計装オフ **全 32 設計**（各 3 反復、同一ワークロードは同一物理ノード上で完結）
 
 ---
 
-## 5. ベンチマーク非依存の特徴量・候補モデル・評価基準
+## 5. ベンチマーク非依存の縮小特徴量・候補モデル・評価基準
 
-### 5.1 予測入力特徴量 $\mathbf{z}(W)$（計 20 次元、ベンチマーク固有設定値ゼロ）
+### 5.1 予測入力特徴量 $\mathbf{z}(W)$（主解析 13 次元、ベンチマーク固有設定値ゼロ）
 
-`YCSB`・`TPC-C`・`BoMB` のいずれでも全く同一の `TxExecutor` 実行時プロファイラ（`-record_baseline_features=true` 指定の `none` 専用実行）とハードウェア環境設定のみから抽出する：
+`-record_baseline_features=true` 指定の `none` 専用実行では raw ログに全 20 個の `BASELINE_FEAT` 指標を出力・保存するが（※ `record_features_` は全 32 ビルド共通の実行時 `const bool` 分岐であり、`false` 時は時計読取・カウンタ更新・256 スロット `(Storage, key)` ハッシュ Space-Saving スケッチをすべてバイパスする）、48 学習ワークロード（LOCTO 各折では 36 ワークロード）に対する過剰パラメータ化と多重共線性を防ぐため（Checkpoint 1 監査指摘）、**モデル入力に用いる特徴量を測定前に以下の非冗長な 13 個へ固定**する：
 
-- **環境特徴量（3 個）**:
+- **環境特徴量（2 個）**:
   1. `log2_threads` = $\log_2(\text{threads})$
-  2. `log2_numa_nodes` = $\log_2(\lceil \text{cpu\_cap} / 24 \rceil)$
-  3. `oversub_log2` = $\log_2(\text{threads} / \text{cpu\_cap})$
-- **`none` 実行時競合プロファイル特徴量（17 個）**:
-  4. `abort_rate`（競合中断率）
-  5. `log_tps_per_thread`（1 スレッドあたり対数コミット TPS）
-  6. `avg_read_set`（$\ln(1 + \overline{|R|}_{\text{commit}})$）
-  7. `avg_write_set`（$\ln(1 + \overline{|W|}_{\text{commit}})$）
-  8. `write_to_read_ratio`（コミット時 $|W| / (|R| + |W|)$）
-  9. `for_update_share`（全読取中の `ReadIntent::ForUpdate` 割合）
-  10. `scan_op_share`（全読取中の `scan()` 経由タプル割合）
-  11. `abort_share_lock_fail`（競合中断中のコミット時ロック取得失敗割合）
-  12. `abort_share_tid_changed`（競合中断中の `validationPhase` 版不一致割合）
-  13. `abort_share_val_locked`（競合中断中の `validationPhase` 他者ロック・節点版不一致・未コミット挿入遭遇割合）
-  14. `reader_lock_wait_rate`（`read_internal()` でのロック遭遇率）
-  15. `avg_abort_ops_work`（中断試行で費やした平均操作数 $\ln(1 + \overline{|R|+|W|}_{\text{abort}})$）
-  16. `first_conflict_rel_pos`（検証失敗試行における最古失敗読取のトランザクション内相対位置 $(i_{\text{first}} + 0.5)/|R|$、失敗なし時 $0.5$）
-  17. `conflict_readonly_share`（検証失敗タプル中の `ReadIntent::ReadOnly` 割合）
-  18. `conflict_top1_share`（スレッド局所 Space-Saving スケッチ統合による最頻競合タプル 1 件の競合占有率）
-  19. `conflict_top8_share`（上位 8 競合タプルの競合占有率）
-  20. `retry_speedup_ratio`（初回試行と再試行の平均 TSC サイクル比 $\ln(\bar{t}_{\text{first}} / \bar{t}_{\text{retry}})$）
+  2. `oversub_log2` = $\log_2(\text{threads} / \text{cpu\_cap})$
+- **`none` 実行時競合プロファイル特徴量（11 個）**:
+  3. `abort_rate`（競合中断率）
+  4. `reader_lock_wait_rate`（`read_internal()` でのロック遭遇率）
+  5. `avg_read_set`（$\ln(1 + \overline{|R|}_{\text{commit}})$）
+  6. `avg_write_set`（$\ln(1 + \overline{|W|}_{\text{commit}})$）
+  7. `for_update_share`（全読取中の `ReadIntent::ForUpdate` 割合）
+  8. `scan_op_share`（全読取中の `scan()` 経由タプル割合）
+  9. `abort_share_lock_fail`（競合中断中のロック取得失敗割合）
+  10. `first_conflict_rel_pos`（検証失敗試行における最古失敗読取の相対位置 $(i_{\text{first}} + 0.5)/|R|$、失敗 0 件時は中立値 $0.5$）
+  11. `conflict_readonly_share`（検証失敗試行の最古失敗タプル中の `ReadIntent::ReadOnly` 割合）
+  12. `conflict_top1_share`（256 スロット `(Storage, key)` 64-bit ハッシュ Space-Saving スケッチによる最頻競合キー占有率）
+  13. `conflict_top8_share`（同スケッチによる上位 8 競合キー占有率）
 
-### 5.2 設計基底 $\phi(c)$ と候補予測モデル（最大 3 種、変更別縮小正則化付き）
+> **除外した 7 指標（記録のみ・予測器不使用）**: `log2_numa_nodes`（4 環境点に対し飽和）、`write_to_read_ratio`（`avg_read_set`, `avg_write_set` の決定的関数）、`abort_share_tid_changed`・`abort_share_val_locked`（中断理由比率の定数和冗長）、`log_tps_per_thread`・`avg_abort_ops_work`（集合サイズとの強共線性）、`retry_speedup_ratio`（裾の重い時間比ノイズおよび `BoMB` 対象選択再試行の影響）。
 
-設計ベクトル $c = (A, B, C, D, E) \in \{0,1\}^5$ に対し、主効果 5 項＋2 次相互作用 10 項＋主要 3 次相互作用 3 項（`ABC`, `ABE`, `ACE`）の計 18 基底 $\phi(c) \in \{0,1\}^{18}$（`none` で $\phi(\text{none}) = \mathbf{0}$、よって $f(W, \text{none}) \equiv 0$）を用いる。段階1で効果の小さい `D` が過学習した教訓（外部監査 §7）を踏まえ、**基底グループごとに独立な正則化強度 $\lambda_g$ を許容する変更別縮小（per-basis-group shrinkage）** を導入する：
+- **標準化とゼロ分散・外挿ガード**:
+  各学習分割 $\mathcal{T}$ の平均 $\mu_j$・標準偏差 $\sigma_j$ のみを用いて $\tilde{z}_j(W) = (z_j(W) - \mu_j)/\sigma_j$ と標準化する。$\sigma_j < 10^{-8}$（例：`long_read_mixed` 除外 LOCTO 折での `scan_op_share`）の列は $\tilde{z}_j(W) \equiv 0$ とし、未知ワークロード予測時は極端な線形外挿爆発を防ぐため $\tilde{z}_j(W) \in [-4.0, +4.0]$ にクリップする。
 
-1. **`grouped_linear_ridge`**: 各設計基底 $\phi_m(c)$ の重みを $\mathbf{z}(W)$ の線形関数とし、主効果（5 個それぞれ独立の $\lambda_A,\dots,\lambda_E$）・2 次項群（$\lambda_{(2)}$）・3 次項群（$\lambda_{(3)}$）を内部交差検証で縮小（根拠が弱い変更は自動的に特徴非依存平均 `(d)` へ縮小退化する）。
-2. **`grouped_rbf_ridge`**: ワークロード特徴空間上の RBF カーネルリッジに基底群重みスケーリング $(s_A,\dots,s_E, s_{(2)}, s_{(3)})$ を導入した非線形カーネルモデル。
-3. **`boosted_reg_trees`**: 基底項ごとの浅い勾配ブースティング回帰木（深さ $\le 2$、強い $L_2$ 縮小付き、純 `numpy` 実装）。
+### 5.2 設計基底 $\phi(c)$、`(d)` 縮小分解モデル（2 種）、およびリークゼロ選択規則
 
-第 1 期 48 種の **4 分割 LOCTO 交差検証** と **48 分割 LOWO 交差検証** の平均 $\Delta$-RMSE（主選択基準）によって 1 手法を選び凍結する。
+- **主設計基底 $\phi(c) \in \{0,1\}^{15}$**:
+  設計ベクトル $c = (A, B, C, D, E) \in \{0,1\}^5$ に対し、**主効果 5 項（`A, B, C, D, E`）＋ 2 次相互作用 10 項（`AB, AC, AD, AE, BC, BD, BE, CD, CE, DE`）の計 15 基底** を主解析に固定する（$\phi(\text{none}) = \mathbf{0} \implies \hat{y}(W, \text{none}) \equiv 0$、学習 23 非 `none` 設計に対する残差自由度 `8`）。なお主要 3 次項 3 個（`ABC, ABE, ACE`）を加えた 18 基底（残差自由度 `5`）は、事前指定した感度分析としてのみ副次報告する。
 
-### 5.3 比較ベースラインと評価指標・成功判定基準
+- **特徴非依存モデル `(d)` への明示的縮小分解と候補モデル（閉形式 2 種のみ）**:
+  各設計基底 $m \in \{1,\dots,15\}$ の重みを、**非正則化の特徴非依存平均 $\theta_{0,m}$**（数値安定化 $\epsilon = 10^{-6}$ のみ）と、**正則化される特徴依存偏差 $g_m(\tilde{\mathbf{z}}(W))$** の和として明示的に分解する：
+  $$\hat{y}(W, c) = \sum_{m=1}^{15} \phi_m(c)\,\Big(\theta_{0,m} + g_m\big(\tilde{\mathbf{z}}(W)\big)\Big)$$
+  これにより、正則化強度 $\lambda \to \infty$ の極限で $g_m(\tilde{\mathbf{z}}) \to 0$ となり、根拠の弱い基底項は数学的に厳密にベースライン `(d)`（$\boldsymbol{\theta}_0^\top \phi(c)$）へ縮小退化する。独自勾配ブースティング木は過学習防止のため候補から除外し、以下の閉形式リッジ回帰 2 種のみを比較する：
+  1. **`grouped_linear_ridge`（主候補）**: $g_m(\tilde{\mathbf{z}}) = \boldsymbol{\beta}_m^\top \tilde{\mathbf{z}}$（$\sum_{i \in \mathcal{T}} \tilde{\mathbf{z}}_i = \mathbf{0}$ により $\theta_{0,m}$ と直交）。ハイパーパラメータは主効果群 $\lambda_{\text{main}}$ と 2 次相互作用群 $\lambda_{\text{pair}}$ の 2 個のみとし、固定有限格子 $\{1, 3, 10, 30, 100, 300, 1000\}^2$（49 点）から選ぶ。
+  2. **`grouped_rbf_ridge`（非線形補助候補）**: 中心化 RBF カーネル行列 $\tilde{K}$ 上のカーネルリッジ $g_m(\tilde{\mathbf{z}}) = s_{g(m)} \sum_{i \in \mathcal{T}} \alpha_{i,m} \tilde{k}(\tilde{\mathbf{z}}, \tilde{\mathbf{z}}_i)$。ハイパーパラメータは固定有限格子 $\gamma \in \{1/26, 1/13, 2/13\}$、2 次項スケール $s_{\text{pair}} \in \{0.5, 1.0\}$（$s_{\text{main}} = 1$）、$\lambda \in \{0.3, 1, 3, 10, 30, 100\}$（計 36 点）から選ぶ。
 
-- **比較相手**:
-  - `(a)` 常に `none`
-  - `(b)` 学習データで平均対数速度比が最大の単一組み合わせを常に選択
-  - `(c)` **同一の `none` 汎用特徴量 $\mathbf{z}(W)$ から学習データのみで自動構築して凍結した浅い決定木規則**（深さ $\le 3$、人手 YCSB ルールに代わるスキーマ非依存の規則ベースライン）
-  - `(d)` **競合特性を使わない設計のみモデル**（$y(W, c) = \boldsymbol{\theta}^\top \phi(c)$、ワークロード特徴量 $\mathbf{z}(W)$ を一切使わない最小二乗／リッジ予測）
+- **LOCTO 評価リークを完全に遮断する入れ子（Nested）モデル選択規則**:
+  1. **`frozen_stage2_full48.json`**: 第 1 期 48 種の 4 分割 LOCTO 交差検証 $\Delta$-RMSE（重み `0.7`）と 48 分割 LOWO 交差検証 $\Delta$-RMSE（重み `0.3`）の加重平均を最小化するモデル種別・格子点を選び、48 種すべてで再学習して凍結する。
+  2. **`frozen_stage2_locto_<excluded_family>.json`（各折独立）**: 競合型 $F$（12 種）を除外したモデルでは、**除外型 $F$ のデータをモデル種別選択・格子選択・標準化・比較ベースライン `(b), (c), (d)` 構築のいかなる段階でも一切参照しない**。残り 3 競合型（36 種）の内部で行う **内側 3 分割 LOCTO 交差検証**（24 種学習 / 12 種検証 × 3 折、重み `0.7`）と **内側 36 分割 LOWO 交差検証**（重み `0.3`）の加重平均 $\Delta$-RMSE のみでモデル種別・格子点を選び、当該 36 種で学習して凍結する。
 
-- **報告指標**（「未知ワークロード」「未知組み合わせ」「両方」の 3 軸 × 「同族外挿 16 種」「LOCTO 除外競合型」「実ベンチマーク `TPC-C` (8) & `BoMB` (4)」の各区分で算出）:
-  1. **主指標 1（個別変更効果の予測誤差）**: 全単一ビット追加対 $(P, P+d)$ にわたる $\Delta(P, d, W) = y(W, P+d) - y(W, P)$ の **$\Delta$-RMSE** および `(d)` に対する削減率（全体および変更 `A〜E` 別）
-  2. **主指標 2（対 `none` 速度比の予測誤差）**: $y(W, c) = \ln(\mathrm{TPS}(c, W) / \mathrm{TPS}(\text{none}, W))$ の **$y$-RMSE** および `(d)` に対する削減率
-  3. **選択性能指標**: 選んだ組み合わせの実測最良（32 通りオラクル）に対する **平均遅れ（Mean Regret %）**、**最大遅れ（Max Regret %）**、および 32 セル最大値のノイズ上振れバイアスを補正する **実測最良から 2% 以内達成率（Within-2%-of-Oracle Rate）**
-  4. **補助指標**: ワークロード内 Spearman 順位相関 $\rho$、および実質効果領域（$|\Delta_{\text{actual}}| \ge 0.05$）での $\Delta$ 符号一致率
+### 5.3 比較ベースラインと評価指標・統計検定・成功判定基準
+
+- **比較相手**（`full48` 用は 48 種、各 LOCTO 折用は当該 36 種のみから構築して凍結）:
+  - `(a)` 常に `none`（$\hat{y} \equiv 0$）
+  - `(b)` 学習データで平均対数速度比 $\overline{y}(c)$ が最大の単一組み合わせを常に選択
+  - `(c)` **同一の 13 次元 `none` 特徴量 $\mathbf{z}(W)$ から学習データのみで自動構築して凍結した浅い決定木規則**（深さ $\le 2$、最小葉ワークロード数 $\ge 4$、各葉で学習平均最良設計を選択するスキーマ非依存の規則ベースライン）
+  - `(d)` **競合特性を使わない設計のみモデル**（$\hat{y}(W, c) = \boldsymbol{\theta}_0^\top \phi(c)$、15 主基底の最小二乗推定）
+
+- **報告指標**（「未知ワークロード」「未知組み合わせ」「両方」の 3 軸 × 「同族外挿 16 種」「LOCTO 除外競合型（全 32 設計および未知 8 設計単独）」「実ベンチマーク `TPC-C` (8) & `BoMB` (4)（合算およびベンチマーク別）」の各区分で算出）:
+  1. **主指標 1（個別変更効果の予測誤差）**: 単一ビット追加対 $(P, P+d)$ にわたる $\Delta(P, d, W) = y(W, P+d) - y(W, P)$ の **$\Delta$-RMSE** および `(d)` に対する削減率（全体および変更 `A〜E` 別）
+  2. **主指標 2（対 `none` 速度比の予測誤差）**: $y(W, c)$ の **$y$-RMSE** および `(d)` に対する削減率
+  3. **選択性能指標**: 選んだ組み合わせ $\hat{c}(W) = \arg\max_{c \in \mathcal{C}} \hat{y}(W, c)$ の実測最良 $\max_{c \in \mathcal{C}} y(W, c)$ に対する **平均遅れ（Mean Regret %）** $= 100 \times (1 - \exp(y(W, \hat{c}) - \max_c y(W, c)))$、**最大遅れ（Max Regret %）**、および参考指標としての **実測最良から 2% 以内達成率**（同値時は辞書順最小の設計コードを選択；また 32 設計最大値の測定ノイズ上振れを点検するため反復分割交差評価［rep 1 で選択評価・rep 2–3 で実測評価］も併記する）
+  4. **補助指標**: ワークロード内 Spearman 順位相関 $\rho$（同順位平均ランク処理）、および実質効果領域（$|\Delta_{\text{actual}}| \ge 0.05$）での $\Delta$ 符号一致率
+  5. **統計的不確実性の定量化**: ワークロード単位の **対ブロック・ブートストラップ法**（`10,000` 回リサンプリング、固定乱数種 `20261224`、同一ワークロード内の全設計・全 $\Delta$ 辺を一体として抽出）により、`RMSE(model) - RMSE(d)`・削減率・Mean Regret 差の **95% パーセンタイル信頼区間** を算出する（「有意に小さい」とは当該差の 95% ブートストラップ信頼区間の上限が `0` 未満であることを指す）。
 
 - **事前登録する RQ3 検証基準**:
-  結果を見てからモデル・特徴量・基準を変更せず、未知合成検証 16 種・LOCTO 除外競合型・実ベンチマーク（`TPC-C` + `BoMB` 12 条件）の各評価区分について以下を判定する：
-  - **予測精度基準**: $\Delta$-RMSE および $y$-RMSE が競合特性を使わないモデル `(d)` より有意に小さいこと（特に未知合成検証および LOCTO で **15% 以上の誤差削減**、ゼロショット実ベンチマーク `TPC-C` + `BoMB` で **`(d)` を上回る誤差削減［削減率 $> 0\%$、目標 $\ge 10\%$］**）。
+  結果を見てからモデル・特徴量・基準を変更せず、以下の各評価区分について判定する：
+  - **予測精度基準**: $\Delta$-RMSE および $y$-RMSE が競合特性を使わないモデル `(d)` より小さく、対ブロック・ブートストラップ 95% 信頼区間の上限が `0` 未満であること（特に未知合成検証 16 種および完全入れ子 LOCTO で **15% 以上の誤差削減**、ゼロショット実ベンチマーク `TPC-C` + `BoMB` 12 条件で **`(d)` を上回る誤差削減［削減率 $> 0\%$、目標 $\ge 10\%$］**）。
   - **設計選択基準**: 平均遅れ（Mean Regret %）が固定選択 `(a)`, `(b)`, `(d)` のすべてより小さく、浅い決定木規則 `(c)` と同等以下であること。
-  - いずれかの区分・変更で基準を満たさない場合は、隠さず「どの競合型・どの変更でなぜ外れたか（例：合成学習に含まれない挿入競合や二次索引走査など）」を特定して報告する。
+  - いずれかの区分・ベンチマーク・変更で基準を満たさない場合は、隠さず「どの競合型・どの変更でなぜ外れたか」を診断カウンタと特徴量分布から特定して報告する。
 
 ---
 
-## 6. 正しさの検査規律（ホールドアウト汚染防止を含む）
+## 6. 正しさの検査規律と Sirius 測定ガード
 
 1. **多表・走査・挿入削除対応ブラックボックス検査器（`checker/check_trace_multitable`）**:
-   - 実装を見る前に仕様から作成し、`(Storage, key_hex)` 単位の WW / WR / RW 依存グラフ（DSG）循環検査、RMW `+1` 保存則検査（YCSB）、および `TPC-C` 整合性不変条件（$W\_YTD = \sum D\_YTD$、$D\_NEXT\_O\_ID - 1 = \max O\_ID = \max NO\_O\_ID$ 等）を検査する。
-   - 読み取り検証を省いた壊した版（`broken-no-read-validation`）およびファントム／更新消失の負例トレースを確実に検出（`exit=1`）することを単体検証する。
-   - 全 32 通り（$\{0,1\}^5$）のビルドについて、拡張 YCSB（複数ホット行含む）・`TPC-C`・`BoMB` の実行トレースを検査器に通し、違反が見つからないことを確認してから測定に進む。
-2. **ホールドアウト衛生規律**:
-   - ローカル（`cygnus`）での `TPC-C`・`BoMB` 動作確認は、1 秒・少数スレッドでの正しさ検査（合否とクラッシュ有無）のみに限定し、`TPC-C`・`BoMB` の TPS を用いて `A〜E` の定数（$\tau, t_0, t_{\max}$ 等）や予測器を調整することは一切行わない。
-   - 性能測定ビルドでは `CCBENCH_TRACE=0` を徹底し、トレースコードがバイナリに含まれないことを検証する。
+   - `(Storage, key_hex)` 単位のバージョン連鎖・削除版読取禁止検査・操作ごとの読取値／最終値一致検査（YCSB `+1` 保存則）・DSG 循環検査・到達可能性に基づく `Insert -> Scan-miss -> Delete` ファントム検査、および `TPC-C` 整合性不変条件（$W\_YTD = \sum D\_YTD$、$D\_NEXT\_O\_ID - 1 = \max O\_ID = \max NO\_O\_ID$ 等）を検査する（注：範囲走査の完全状態の逐次再生ではなく、記録された範囲境界と全挿入・削除履歴上の DSG 到達可能性に基づくファントム検査である旨とその適用範囲を明記する）。
+   - 8 種の単体負例テスト（`self_test_multitable.py`）に加え、実際にコミット時の読み取り検証を省いた壊した Silo 実装ブランチの `trace_v2` 実行トレースを検査器に通し、確実に `VIOLATION`（終了コード `1`）で検出できることを実証・記録する。
+   - **測定に使用する最終 `ccbench` `HEAD` コミット** に対し、全 32 通り（$\{0,1\}^5$）× 複数競合機構（`multi_hot[random]` 過飽和・`long_read_mixed[use_scan=true]`・`TPC-C`・`BoMB`＝計 128 トレース）を検査器に通し、違反が見つからないこと、および CSV 全 76 条件のフラグ変換スモーク実行が正常終了することを確認してから Sirius 測定へ進む。
+2. **Sirius PBS ジョブ強制ガード**:
+   - 各 PBS ジョブの冒頭で `lscpu`・`numactl --hardware` を記録し、実機 TSC 周波数を動的較正して全実行に `-clocks_per_us=<calibrated>` を明示指定する（既定値 `2100` の暗黙使用を禁止）。
+   - 性能測定用 32 バイナリはすべて `-DCMAKE_BUILD_TYPE=Release -DCCBENCH_BACK_OFF=0 -DCCBENCH_VAL_SIZE=8 -DCCBENCH_TRACE=0`（明示並列数 `-j 16`）でビルドし、`nm` によるトレースシンボル混入ゼロ検査と全実行ログの `#ShowOptParameters()` 自動照合を強制する。
+   - ローダスレッドによる NUMA ページ偏りを防ぐため、各実行の `cpu_cap` が使用するアクティブ NUMA ノード集合 $0\dots (\lceil\text{cpu\_cap}/24\rceil - 1)$ に対し、1 ノード時（`cpu_cap=12`）は `numactl --membind=0`、複数ノード時（`cpu_cap=48` は `0,1`、`cpu_cap=96` は `0,1,2,3`）は `numactl --interleave=0..<K>` を全 32 設計で統一適用し、ワーカースレッドのコア固定はバイナリ内の `-cpu_cap`（`thid % cpu_cap`）で行う。
+   - `record_baseline_features=true` は特徴量計測用 `none` ビルドの専用実行にのみ付与し、32 設計の目的変数測定では常に `false` を強制する。
