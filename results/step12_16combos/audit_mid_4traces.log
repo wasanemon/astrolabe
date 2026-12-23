@@ -1,0 +1,6 @@
+=== Mid-Position (ycsb_hot_pos=mid) Trace & Checker Audit ===
+ccbench_commit=3ebad0c150914f9f4d6eaef0f55454c1a82527ea
+[ABCD mid K=4] verified_committed_txs=695752 hot_idx=2 | [CHECK PASS] No violations found. committed_txs=695752 aborted_attempts=8007 committed_writes=1392840 total_db_increase=1392840 dsg_edges=(WW:1392640,WR:2782637,RW:1389962)
+[ABCD mid K=8] verified_committed_txs=298520 hot_idx=4 | [CHECK PASS] No violations found. committed_txs=298520 aborted_attempts=9557 committed_writes=1193963 total_db_increase=1193963 dsg_edges=(WW:1193763,WR:2387711,RW:1194032)
+[ABCD mid K=16] verified_committed_txs=129204 hot_idx=8 | [CHECK PASS] No violations found. committed_txs=129204 aborted_attempts=8196 committed_writes=1033509 total_db_increase=1033509 dsg_edges=(WW:1033309,WR:2066879,RW:1033588)
+[ABCD mid K=32] verified_committed_txs=53612 hot_idx=16 | [CHECK PASS] No violations found. committed_txs=53612 aborted_attempts=7909 committed_writes=858457 total_db_increase=858457 dsg_edges=(WW:858257,WR:1715184,RW:856924)
