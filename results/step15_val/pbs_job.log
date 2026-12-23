@@ -1,0 +1,32 @@
+=== STEP 15 VALIDATION MEASUREMENTS (48x4 held-out + 24x16 new = 576 cells x 2+3 reps) ===
+2026-12-23T11:10:47+09:00
+PBS_JOBID=72494.pbs
+HOSTNAME=a10
+      4 a10
+CCBENCH_BRANCH=astrolabe-main
+CCBENCH_COMMIT=3ebad0c150914f9f4d6eaef0f55454c1a82527ea
+CCBENCH_DIRTY=
+TRAIN_WL_CSV_SHA256=741d00ca71ecde3d1161274f3a895da39a1b889bc18a75e1f0fb8c7311784369
+VAL_WL_CSV_SHA256=46e240ef40340161dc44426103502708f058f4dec926290f1670b1f63fc390a2
+CALIBRATED_CLOCKS_PER_US=3700
+All 16 Step 15 binaries built and symbol-audited.
+[2026-12-23T11:13:04+0900] Starting Pass 1: (48x4 + 24x16) = 576 cells x 2 reps = 1,152 runs
+[2026-12-23T11:29:26+0900] [Pass 1 rep 1/2] wl 12/72 done (seq=96/1152, elapsed=16.4m)
+[2026-12-23T11:52:14+0900] [Pass 1 rep 1/2] wl 24/72 done (seq=228/1152, elapsed=39.2m)
+[2026-12-23T12:02:35+0900] [Pass 1 rep 1/2] wl 36/72 done (seq=288/1152, elapsed=49.6m)
+[2026-12-23T12:17:01+0900] [Pass 1 rep 1/2] wl 48/72 done (seq=372/1152, elapsed=64.0m)
+[2026-12-23T12:39:32+0900] [Pass 1 rep 1/2] wl 60/72 done (seq=504/1152, elapsed=86.5m)
+[2026-12-23T12:51:55+0900] [Pass 1 rep 1/2] wl 72/72 done (seq=576/1152, elapsed=98.9m)
+[2026-12-23T13:02:16+0900] [Pass 1 rep 2/2] wl 12/72 done (seq=636/1152, elapsed=109.2m)
+[2026-12-23T13:20:52+0900] [Pass 1 rep 2/2] wl 24/72 done (seq=744/1152, elapsed=127.8m)
+[2026-12-23T13:37:20+0900] [Pass 1 rep 2/2] wl 36/72 done (seq=840/1152, elapsed=144.3m)
+[2026-12-23T13:53:42+0900] [Pass 1 rep 2/2] wl 48/72 done (seq=936/1152, elapsed=160.7m)
+[2026-12-23T14:10:13+0900] [Pass 1 rep 2/2] wl 60/72 done (seq=1032/1152, elapsed=177.2m)
+[2026-12-23T14:30:46+0900] [Pass 1 rep 2/2] wl 72/72 done (seq=1152/1152, elapsed=197.7m)
+[2026-12-23T14:30:46+0900] Pass 1 complete. Cells with >=10% gap requiring +3 extra reps: 55 / 576 (165 extra runs)
+[2026-12-23T14:40:16+0900] [Pass 2 extra rep 3/5] 55 cells done (total seq=1207, elapsed=207.2m)
+[2026-12-23T14:49:45+0900] [Pass 2 extra rep 4/5] 55 cells done (total seq=1262, elapsed=216.7m)
+[2026-12-23T14:59:14+0900] [Pass 2 extra rep 5/5] 55 cells done (total seq=1317, elapsed=226.2m)
+[2026-12-23T14:59:14+0900] All Step 15 validation runs completed cleanly: total_runs=1317, elapsed=226.2m
+=== STEP 15 JOB COMPLETED SUCCESSFULLY ===
+2026-12-23T14:59:14+09:00

@@ -1,0 +1,13 @@
+    resources_used.cpupercent = 4826
+    resources_used.cput = 179:59:13
+    resources_used.mem = 936168kb
+    resources_used.ncpus = 96
+    resources_used.ngpus = 4
+    resources_used.vmem = 5784424kb
+    resources_used.walltime = 03:48:27
+    exec_vnode = (a10[2]:ncpus=24:mem=130023424kb:ngpus=1)+(a10[0]:ncpus=24:mem
+    Exit_status = 0
+================================================
+GROUP             REMAIN    ESTIMATE     INITIAL
+================================================
+SFC               958.28        0.00     1000.00
