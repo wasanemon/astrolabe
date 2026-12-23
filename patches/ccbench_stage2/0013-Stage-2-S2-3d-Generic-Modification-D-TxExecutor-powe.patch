@@ -1,7 +1,7 @@
 From 49830e04d5253354b2b62a23ed18d8d4f76f8c39 Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 19:43:29 +0900
-Subject: [PATCH 13/17] Stage 2 S2-3d: Generic Modification D (TxExecutor
+Subject: [PATCH 13/18] Stage 2 S2-3d: Generic Modification D (TxExecutor
  power-of-two read_set & node_map early validation)
 
 ---

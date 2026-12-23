@@ -11,25 +11,38 @@
 
 set -euo pipefail
 
+EXPECTED_CCBENCH_SHA="76432b8f98d930ee09f768a3205e7715bbb6ae5d"
+
 BASE_DIR="/work/SFC/miyayu/astrolabe"
 CCBENCH_DIR="${BASE_DIR}/ccbench"
 WORKLOAD_CSV="${BASE_DIR}/workloads/stage2_synth_train_48.csv"
 DEPS_SRC="${BASE_DIR}/.deps_src"
 DEPS_PREFIX="${BASE_DIR}/deps_prefix"
 MASSTREE_SIRIUS="${DEPS_SRC}/masstree_sirius"
-BUILD_ROOT="${BASE_DIR}/build_stage2_phase_a"
-OUT_DIR="${BASE_DIR}/results/stage2_phase_a_train"
+JOB_TAG="${PBS_JOBID%%.*}"
+if [ -z "${JOB_TAG}" ]; then
+  JOB_TAG="manual_$(date +%Y%m%d_%H%M%S)"
+fi
+BUILD_ROOT="${BASE_DIR}/build_stage2_phase_a_${JOB_TAG}"
+OUT_DIR="${BASE_DIR}/results/stage2_phase_a_train/job_${JOB_TAG}"
+
+if [ -e "${OUT_DIR}/target_runs_raw.csv" ] || [ -e "${OUT_DIR}/baseline_features_raw.csv" ]; then
+  echo "ERROR: Output CSV already exists in ${OUT_DIR}; refusing to overwrite!" >&2
+  exit 1
+fi
 
 mkdir -p "${OUT_DIR}/raw" "${BUILD_ROOT}"
+ln -sfn "${OUT_DIR}" "${BASE_DIR}/results/stage2_phase_a_train/latest"
 
 if [ -f /etc/profile.d/modules.sh ]; then
   source /etc/profile.d/modules.sh
 fi
 module load gcc/14.2.1
+export LD_LIBRARY_PATH="${DEPS_PREFIX}/lib64:${DEPS_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
 
 echo "=== STAGE 2 PHASE A TRAINING MEASUREMENTS (48 workloads x [3 feat none + 24 combos x 3 reps], 5s) ===" | tee "${OUT_DIR}/progress.log"
 date -Is | tee -a "${OUT_DIR}/progress.log"
-echo "PBS_JOBID=${PBS_JOBID:-unknown}" | tee -a "${OUT_DIR}/progress.log"
+echo "PBS_JOBID=${PBS_JOBID:-unknown} OUT_DIR=${OUT_DIR}" | tee -a "${OUT_DIR}/progress.log"
 echo "HOSTNAME=$(hostname)" | tee -a "${OUT_DIR}/progress.log"
 
 if [ -n "${PBS_NODEFILE:-}" ] && [ -f "${PBS_NODEFILE}" ]; then
@@ -47,6 +60,11 @@ if [ ! -f "${WORKLOAD_CSV}" ]; then
 fi
 cp -f "${WORKLOAD_CSV}" "${OUT_DIR}/stage2_synth_train_48_snapshot.csv"
 
+if [ ! -f "${MASSTREE_SIRIUS}/libkohler_masstree_json.a" ] || [ ! -f "${MASSTREE_SIRIUS}/config.h" ]; then
+  echo "ERROR: Prebuilt masstree_sirius artifacts missing under ${MASSTREE_SIRIUS}!" >&2
+  exit 1
+fi
+
 CUR_BRANCH=$(git -C "${CCBENCH_DIR}" branch --show-current)
 CUR_SHA=$(git -C "${CCBENCH_DIR}" rev-parse HEAD)
 CUR_DIRTY=$(git -C "${CCBENCH_DIR}" status --porcelain)
@@ -55,18 +73,13 @@ ASTRO_SHA=$(git -C "${BASE_DIR}" rev-parse HEAD 2>/dev/null || cat "${BASE_DIR}/
   echo "ASTROLABE_COMMIT=${ASTRO_SHA}"
   echo "CCBENCH_BRANCH=${CUR_BRANCH}"
   echo "CCBENCH_COMMIT=${CUR_SHA}"
+  echo "EXPECTED_CCBENCH_SHA=${EXPECTED_CCBENCH_SHA}"
   echo "CCBENCH_DIRTY=${CUR_DIRTY}"
   echo "WORKLOAD_CSV_SHA256=$(sha256sum "${WORKLOAD_CSV}" | awk '{print $1}')"
 } | tee "${OUT_DIR}/git_info.txt"
 
-if [ "${CUR_BRANCH}" != "astrolabe-main" ] || [ -n "${CUR_DIRTY}" ]; then
-  echo "ERROR: Unexpected ccbench git state on Sirius!" >&2
-  exit 1
-fi
-
-CPUS_ALLOWED_LIST=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status || true)
-if [ "${CPUS_ALLOWED_LIST}" != "0-95" ]; then
-  echo "ERROR: Expected full 96-core node Cpus_allowed_list=0-95, got '${CPUS_ALLOWED_LIST}'!" >&2
+if [ "${CUR_BRANCH}" != "astrolabe-main" ] || [ "${CUR_SHA}" != "${EXPECTED_CCBENCH_SHA}" ] || [ -n "${CUR_DIRTY}" ]; then
+  echo "ERROR: Unexpected ccbench git state on Sirius (got ${CUR_BRANCH}@${CUR_SHA}, expected astrolabe-main@${EXPECTED_CCBENCH_SHA})!" >&2
   exit 1
 fi
 
@@ -82,13 +95,33 @@ fi
   which g++
   g++ --version
   cmake --version
-  echo "=== CPUS ALLOWED ==="
-  grep -E 'Cpus_allowed' /proc/self/status || true
+  echo "=== CPUS & MEMS ALLOWED ==="
+  grep -E '^(Cpus_allowed|Mems_allowed)' /proc/self/status || true
   echo "=== LSCPU ==="
   lscpu
   echo "=== NUMACTL ==="
   numactl --hardware || true
+  numactl --show || true
 } > "${OUT_DIR}/machine_info.txt" 2>&1
+
+CPUS_ALLOWED_LIST=$(awk '/^Cpus_allowed_list:/ {print $2}' /proc/self/status || true)
+MEMS_ALLOWED_LIST=$(awk '/^Mems_allowed_list:/ {print $2}' /proc/self/status || true)
+echo "CPUS_ALLOWED_LIST=${CPUS_ALLOWED_LIST} MEMS_ALLOWED_LIST=${MEMS_ALLOWED_LIST}" | tee -a "${OUT_DIR}/progress.log"
+
+if [ "${CPUS_ALLOWED_LIST}" != "0-95" ]; then
+  echo "ERROR: Expected full 96-core node Cpus_allowed_list=0-95, got '${CPUS_ALLOWED_LIST}'!" >&2
+  exit 1
+fi
+if [ "${MEMS_ALLOWED_LIST}" != "0-3" ] && [ "${MEMS_ALLOWED_LIST}" != "0,1,2,3" ]; then
+  echo "ERROR: Expected all 4 NUMA memory nodes Mems_allowed_list=0-3, got '${MEMS_ALLOWED_LIST}'!" >&2
+  exit 1
+fi
+
+# Verify all 3 NUMA policies work on this node BEFORE spending time building 24 binaries
+numactl --membind=0 /bin/true
+numactl --interleave=0,1 /bin/true
+numactl --interleave=0,1,2,3 /bin/true
+echo "All 3 numactl memory policies (--membind=0, --interleave=0,1, --interleave=0,1,2,3) verified." | tee -a "${OUT_DIR}/progress.log"
 
 cat > "${OUT_DIR}/calibrate_tsc.cc" << 'EOF'
 #include <chrono>
@@ -119,8 +152,6 @@ if [ "${CLOCKS_PER_US}" -lt 3000 ] || [ "${CLOCKS_PER_US}" -gt 4500 ]; then
   echo "ERROR: Implausible calibrated CLOCKS_PER_US=${CLOCKS_PER_US} on Sirius!" >&2
   exit 1
 fi
-
-export LD_LIBRARY_PATH="${DEPS_PREFIX}/lib64:${DEPS_PREFIX}/lib:${LD_LIBRARY_PATH:-}"
 
 # Build ONLY the 24 pre-registered Stage 2 training combinations (ycsb_silo.exe only).
 # Held-out 8 combinations (AD, BE, ACD, ADE, BDE, ABCD, ABCE, ABDE) and holdout real
@@ -181,11 +212,12 @@ for cfg in "${COMBOS_24[@]}"; do
     > "${OUT_DIR}/cmake_${name}_build.log" 2>&1
 
   bin="${bdir}/cc/silo/ycsb_silo.exe"
-  bad_tr=$(nm -C "${bin}" | grep -E 'SiloTrace|traceCommittedWrite|YcsbTrace|Backoff::backoff\(' || true)
-  if [ -n "${bad_tr}" ]; then
-    echo "ERROR: Forbidden trace/shared-backoff symbol found in ${name}: ${bad_tr}" >&2
+  nm -C "${bin}" > "${OUT_DIR}/nm_${name}.tmp"
+  if grep -qE 'SiloTrace|traceCommittedWrite|YcsbTrace|Backoff::backoff\(' "${OUT_DIR}/nm_${name}.tmp"; then
+    echo "ERROR: Forbidden trace/shared-backoff symbol found in ${name}!" >&2
     exit 1
   fi
+  rm -f "${OUT_DIR}/nm_${name}.tmp"
 done
 
 echo "All 24 Stage 2 Phase A binaries built and symbol-audited." | tee -a "${OUT_DIR}/progress.log"
@@ -217,7 +249,9 @@ ccbench_sha = os.environ["CCBENCH_SHA"]
 astro_sha = os.environ["ASTRO_SHA"]
 
 EXTIME_SEC = 5
-REPS = 3
+REPS = int(os.environ.get("PHASE_A_REPS", "3"))
+MAX_WLS = int(os.environ.get("PHASE_A_MAX_WORKLOADS", "48"))
+RUN_TIMEOUT_SEC = 180
 RNG_SEED_BASE = 20261224
 
 def log_progress(msg: str) -> None:
@@ -235,8 +269,9 @@ bins = {
     for v in combo_names
 }
 
-workloads = list(csv.DictReader(wl_csv.open()))
-assert len(workloads) == 48, f"Expected 48 training workloads, got {len(workloads)}"
+all_workloads = list(csv.DictReader(wl_csv.open()))
+assert len(all_workloads) == 48, f"Expected 48 training workloads, got {len(all_workloads)}"
+workloads = all_workloads[:MAX_WLS]
 
 # 2-second warm-up run on node 0,1 before measurement loop
 subprocess.run(
@@ -251,6 +286,7 @@ subprocess.run(
     ],
     stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL,
+    timeout=RUN_TIMEOUT_SEC,
     check=True,
 )
 
@@ -266,12 +302,34 @@ FEAT_20_NAMES = [
     "retry_speedup_ratio",
 ]
 
-def parse_common(text: str, var: str, expect_features: bool) -> dict:
+def run_and_save_raw(cmd: list[str], raw_path: Path, label: str) -> str:
+    try:
+        proc = subprocess.run(
+            cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            text=True,
+            timeout=RUN_TIMEOUT_SEC,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as exc:
+        partial = (exc.stdout.decode("utf-8", errors="replace") if isinstance(exc.stdout, bytes) else (exc.stdout or ""))
+        raw_path.write_text(partial + f"\n[RUNNER_TIMEOUT after {RUN_TIMEOUT_SEC}s]\n")
+        raise RuntimeError(f"Timeout ({RUN_TIMEOUT_SEC}s) on {label}; raw log saved to {raw_path}") from exc
+
+    raw_path.write_text(proc.stdout)
+    if proc.returncode != 0:
+        raise RuntimeError(
+            f"Non-zero exit code ({proc.returncode}) on {label}; raw log saved to {raw_path}"
+        )
+    return proc.stdout
+
+def parse_common(text: str, var: str, expect_features: bool, raw_path: Path) -> dict:
     def grab(pattern: str, required: bool = True, default: str = "") -> str:
         m = re.search(pattern, text, re.MULTILINE)
         if not m:
             if required:
-                raise RuntimeError(f"Missing pattern '{pattern}' in {var} output:\n{text}")
+                raise RuntimeError(f"Missing pattern '{pattern}' in {var} ({raw_path})")
             return default
         return m.group(1)
 
@@ -279,25 +337,32 @@ def parse_common(text: str, var: str, expect_features: bool) -> dict:
     s2cli.verify_opt_parameters(opt_line, var, expect_trace=0)
 
     commits = int(grab(r"^commit_counts_:\s*(\d+)"))
-    if commits <= 0:
-        raise RuntimeError(f"Zero commits in {var} output:\n{text}")
     aborts = int(grab(r"^abort_counts_:\s*(\d+)"))
-    tps = int(grab(r"^throughput\[tps\]:\s*(\d+)"))
-    abort_rate = float(grab(r"^abort_rate:\s*(\S+)"))
-    actual_extime = grab(r"^actual_extime:\s*(\S+)", required=False, default="5")
+    tps_reported = int(grab(r"^throughput\[tps\]:\s*(\d+)"))
+    res_abort_rate = float(grab(r"^abort_rate:\s*(\S+)"))
+    actual_extime = grab(r"^actual_extime:\s*(\S+)", required=False, default=str(EXTIME_SEC))
     wait_to = int(grab(r"^silo_wait_timeout_aborts:\s*(\d+)"))
     ev_chk = int(grab(r"^silo_early_val_checks:\s*(\d+)"))
     ev_abt = int(grab(r"^silo_early_val_aborts:\s*(\d+)"))
     fin_ep = int(grab(r"^silo_final_global_epoch:\s*(\d+)"))
-    if fin_ep < 1:
-        raise RuntimeError(f"Global epoch failed to advance ({fin_ep}) in {var}!")
 
+    if fin_ep < 2:
+        raise RuntimeError(f"GlobalEpoch failed to advance ({fin_ep} < 2) in {var} ({raw_path})!")
+    if var == "none" and commits <= 0:
+        raise RuntimeError(f"Zero commits on baseline none ({raw_path})!")
+    if commits <= 0 and aborts <= 0:
+        raise RuntimeError(f"Complete stall (commits=0, aborts=0) in {var} ({raw_path})!")
+    if not math.isfinite(res_abort_rate):
+        res_abort_rate = 1.0 if aborts > 0 else 0.0
+
+    tps_exact = float(commits) / float(EXTIME_SEC)
     out = {
         "commits": commits,
         "aborts": aborts,
-        "abort_rate": f"{abort_rate:.6f}",
-        "tps": tps,
-        "log_tps": f"{math.log(max(1.0, float(tps))):.8f}",
+        "result_abort_rate": f"{res_abort_rate:.6f}",
+        "tps_reported": tps_reported,
+        "tps_exact": f"{tps_exact:.4f}",
+        "log_tps": f"{math.log(max(1.0, tps_exact)):.8f}",
         "actual_extime": actual_extime,
         "silo_wait_timeout_aborts": wait_to,
         "silo_early_val_checks": ev_chk,
@@ -308,10 +373,10 @@ def parse_common(text: str, var: str, expect_features: bool) -> dict:
         fmap = dict(re.findall(r"^BASELINE_FEAT\t([a-z0-9_]+)\t(\S+)$", text, re.MULTILINE))
         for fn in FEAT_20_NAMES:
             if fn not in fmap:
-                raise RuntimeError(f"Missing BASELINE_FEAT {fn} in instrumented none run!")
+                raise RuntimeError(f"Missing BASELINE_FEAT {fn} in instrumented none run ({raw_path})!")
             fv = float(fmap[fn])
             if not math.isfinite(fv):
-                raise RuntimeError(f"Non-finite BASELINE_FEAT {fn}={fmap[fn]}!")
+                raise RuntimeError(f"Non-finite BASELINE_FEAT {fn}={fmap[fn]} ({raw_path})!")
             out[fn] = f"{fv:.8f}"
     return out
 
@@ -321,7 +386,7 @@ targ_csv_path = out_dir / "target_runs_raw.csv"
 feat_fields = [
     "run_seq", "wl_id", "family", "threads", "cpu_cap", "rep",
     "extime", "actual_extime", "clocks_per_us", "ccbench_sha", "astro_sha",
-    "commits", "aborts", "abort_rate", "tps", "log_tps",
+    "commits", "aborts", "result_abort_rate", "tps_reported", "tps_exact", "log_tps",
     "silo_wait_timeout_aborts", "silo_early_val_checks", "silo_early_val_aborts", "silo_final_global_epoch",
 ] + FEAT_20_NAMES + ["raw_file"]
 
@@ -330,12 +395,18 @@ targ_fields = [
     "variant", "flag_A", "flag_B", "flag_C", "flag_D", "flag_E",
     "rep", "order_in_wl_rep",
     "extime", "actual_extime", "clocks_per_us", "ccbench_sha", "astro_sha",
-    "commits", "aborts", "abort_rate", "tps", "log_tps",
+    "commits", "aborts", "result_abort_rate", "tps_reported", "tps_exact", "log_tps",
     "silo_wait_timeout_aborts", "silo_early_val_checks", "silo_early_val_aborts", "silo_final_global_epoch",
     "raw_file",
 ]
 
+assert len(feat_fields) == len(set(feat_fields)), "Duplicate column in feat_fields!"
+assert len(targ_fields) == len(set(targ_fields)), "Duplicate column in targ_fields!"
+
+meas_t0 = time.monotonic()
 run_seq = 0
+livelock_zero_cells = 0
+
 with feat_csv_path.open("w", newline="") as ff, targ_csv_path.open("w", newline="") as tf:
     fw = csv.DictWriter(ff, fieldnames=feat_fields)
     tw = csv.DictWriter(tf, fieldnames=targ_fields)
@@ -350,7 +421,7 @@ with feat_csv_path.open("w", newline="") as ff, targ_csv_path.open("w", newline=
         numa_cmd = s2cli.sirius_numactl_prefix(cpu_cap, cores_per_numa=24)
         wl_t0 = time.monotonic()
 
-        # 1. Three dedicated baseline feature profiling runs on `none`
+        # 1. Dedicated baseline feature profiling runs on `none`
         _, feat_flags = s2cli.build_cli_args(
             row, clocks_per_us=clocks_per_us, extime_sec=EXTIME_SEC, record_baseline_features=True
         )
@@ -358,12 +429,10 @@ with feat_csv_path.open("w", newline="") as ff, targ_csv_path.open("w", newline=
             run_seq += 1
             raw_name = f"{wl_id}__FEAT_none__r{rep}.log"
             raw_path = raw_dir / raw_name
-            proc = subprocess.run(
-                numa_cmd + [bins["none"]] + feat_flags,
-                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=True,
+            out_txt = run_and_save_raw(
+                numa_cmd + [bins["none"]] + feat_flags, raw_path, f"{wl_id} FEAT_none r{rep}"
             )
-            raw_path.write_text(proc.stdout)
-            parsed = parse_common(proc.stdout, "none", expect_features=True)
+            parsed = parse_common(out_txt, "none", expect_features=True, raw_path=raw_path)
             rec = {
                 "run_seq": run_seq, "wl_id": wl_id, "family": fam,
                 "threads": threads, "cpu_cap": cpu_cap, "rep": rep,
@@ -375,7 +444,7 @@ with feat_csv_path.open("w", newline="") as ff, targ_csv_path.open("w", newline=
             fw.writerow(rec)
         ff.flush()
 
-        # 2. Three repetitions of the 24 uninstrumented target combinations,
+        # 2. Repetitions of the 24 uninstrumented target combinations,
         # independently shuffled per (workload, rep)
         _, targ_flags = s2cli.build_cli_args(
             row, clocks_per_us=clocks_per_us, extime_sec=EXTIME_SEC, record_baseline_features=False
@@ -388,12 +457,12 @@ with feat_csv_path.open("w", newline="") as ff, targ_csv_path.open("w", newline=
                 run_seq += 1
                 raw_name = f"{wl_id}__{var}__r{rep}.log"
                 raw_path = raw_dir / raw_name
-                proc = subprocess.run(
-                    numa_cmd + [bins[var]] + targ_flags,
-                    stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, check=True,
+                out_txt = run_and_save_raw(
+                    numa_cmd + [bins[var]] + targ_flags, raw_path, f"{wl_id} {var} r{rep}"
                 )
-                raw_path.write_text(proc.stdout)
-                parsed = parse_common(proc.stdout, var, expect_features=False)
+                parsed = parse_common(out_txt, var, expect_features=False, raw_path=raw_path)
+                if parsed["commits"] == 0:
+                    livelock_zero_cells += 1
                 a, b, c, d, e = s2cli.ALL_32_COMBOS[var]
                 rec = {
                     "run_seq": run_seq, "wl_id": wl_id, "family": fam,
@@ -410,11 +479,17 @@ with feat_csv_path.open("w", newline="") as ff, targ_csv_path.open("w", newline=
             tf.flush()
 
         wl_dt = time.monotonic() - wl_t0
+        meas_elapsed = time.monotonic() - meas_t0
+        avg_wl = meas_elapsed / wl_idx
+        proj_total_min = ((meas_t0 - job_t0) + avg_wl * len(workloads)) / 60.0
         tot_dt = (time.monotonic() - job_t0) / 60.0
         log_progress(
-            f"[{wl_idx:02d}/48] {wl_id} ({fam}, th={threads}/cap={cpu_cap}) "
-            f"done in {wl_dt:.1f}s (elapsed {tot_dt:.1f}m, total runs={run_seq})"
+            f"[{wl_idx:02d}/{len(workloads):02d}] {wl_id} ({fam}, th={threads}/cap={cpu_cap}) "
+            f"done in {wl_dt:.1f}s (avg={avg_wl:.1f}s/wl, elapsed={tot_dt:.1f}m, "
+            f"proj_total={proj_total_min:.1f}m, runs={run_seq}, zero_commit_cells={livelock_zero_cells})"
         )
 
-log_progress(f"=== STAGE 2 PHASE A COMPLETE: {run_seq} total runs (expected 3600) ===")
+expected_runs = len(workloads) * REPS * (1 + 24)
+assert run_seq == expected_runs, f"Expected {expected_runs} runs, got {run_seq}"
+log_progress(f"=== STAGE 2 PHASE A COMPLETE: {run_seq} total runs (zero_commit_cells={livelock_zero_cells}) ===")
 PYEOF

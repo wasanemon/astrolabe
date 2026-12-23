@@ -1,7 +1,7 @@
 From 201cfbd63c4066ad6e978d5a92eadc89fb62d85b Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 00:27:35 +0900
-Subject: [PATCH 02/17] Step 3: Add compile-time-gated CCBENCH_TRACE execution
+Subject: [PATCH 02/18] Step 3: Add compile-time-gated CCBENCH_TRACE execution
  trace output
 
 ---

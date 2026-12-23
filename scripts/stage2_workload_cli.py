@@ -223,7 +223,7 @@ def run_smoke_76(
 
     for idx, row in enumerate(rows, 1):
         wl_id = row["wl_id"]
-        is_feat = (idx % 2 == 1) and (combo_name == "none")
+        is_feat = (combo_name == "none")
         exe_name, flags = build_cli_args(
             row,
             clocks_per_us=clocks_per_us,
@@ -255,8 +255,8 @@ def run_smoke_76(
             raise RuntimeError(f"Zero total commits on {wl_id}")
 
         m_ep = re.search(r"^silo_final_global_epoch:\s*(\d+)", out, re.MULTILINE)
-        if not m_ep or int(m_ep.group(1)) < 1:
-            raise RuntimeError(f"Missing/stalled silo_final_global_epoch on {wl_id}")
+        if not m_ep or int(m_ep.group(1)) < 2:
+            raise RuntimeError(f"Missing/stalled silo_final_global_epoch (<2) on {wl_id}")
 
         if is_feat:
             feat_lines = re.findall(r"^BASELINE_FEAT\t([a-z0-9_]+)\t(\S+)$", out, re.MULTILINE)

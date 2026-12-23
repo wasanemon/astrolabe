@@ -208,7 +208,41 @@ def main():
 
     run_case("detect_tpcc_orderline_invariant_mismatch", 1, "TPCC_ORDERLINE_COUNT_MISMATCH", case_tpcc_invariant_violation)
 
-    print("[ALL 8 SELF-TESTS PASSED]")
+    # 9. Negative control: Multi-interval Insert -> Scan-miss -> Delete -> Re-insert phantom cycle
+    def case_multi_interval_phantom(d: Path):
+        # T101 inserts key 02 and updates key 01 (v1)
+        # T202 reads key 01 from T101, scans [01..03] missing key 02, updates key 03 (v1)
+        # T303 reads key 03 from T202 and deletes key 02 (v2)
+        # T404 re-inserts key 02 (v3) -> key 02 has 2 life intervals!
+        write_case(
+            d,
+            meta="format\ttrace_v2\nworkload\tycsb\nthread_num\t4\ncheck_plus_one\t0\n",
+            init_db="0\t0000000000000001\t0\n0\t0000000000000003\t0\n",
+            threads=[
+                "TX\t101\tC\t2\n"
+                "OP\tI\t0\t0000000000000002\t0\t0\t1\t0\t10\n"
+                "OP\tU\t0\t0000000000000001\t0\t0\t1\t0\t1\n",
+                "TX\t202\tC\t4\n"
+                "OP\tR\t0\t0000000000000001\t101\t1\t0\t1\t0\n"
+                "SCAN\t0\t0000000000000001\t0\t0000000000000003\t0\t-1\t0000000000000001,0000000000000003\n"
+                "OP\tR\t0\t0000000000000003\t0\t0\t0\t0\t0\n"
+                "OP\tU\t0\t0000000000000003\t0\t0\t1\t0\t2\n",
+                "TX\t303\tC\t2\n"
+                "OP\tR\t0\t0000000000000003\t202\t1\t0\t2\t0\n"
+                "OP\tD\t0\t0000000000000002\t101\t1\t2\t10\t0\n",
+                "TX\t404\tC\t1\n"
+                "OP\tI\t0\t0000000000000002\t303\t2\t3\t0\t20\n",
+            ],
+            final_db=(
+                "0\t0000000000000001\t101\t1\t1\n"
+                "0\t0000000000000002\t404\t3\t20\n"
+                "0\t0000000000000003\t202\t1\t2\n"
+            ),
+        )
+
+    run_case("detect_multi_interval_reinsert_phantom_cycle", 1, "PHANTOM_WR", case_multi_interval_phantom)
+
+    print("[ALL 9 SELF-TESTS PASSED]")
 
 
 if __name__ == "__main__":

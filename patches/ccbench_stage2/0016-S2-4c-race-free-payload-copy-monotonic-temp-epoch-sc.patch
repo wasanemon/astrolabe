@@ -1,7 +1,7 @@
 From 2a0ed9646fd0f448879f187b9a007ddfeebe4b61 Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 21:07:19 +0900
-Subject: [PATCH 16/17] S2-4c: race-free payload copy, monotonic temp epoch,
+Subject: [PATCH 16/18] S2-4c: race-free payload copy, monotonic temp epoch,
  scan D milestone, diag counters, 256-slot key-hash sketch, BoMB/TPC-C fixes
 
 ---

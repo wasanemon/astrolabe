@@ -1,7 +1,7 @@
 From 5298f253032780ca2d0fe3d0fca261db9cdc1473 Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 18:23:31 +0900
-Subject: [PATCH 09/17] Stage 2 S2-2: Add trace_v2 multi-table trace & fix
+Subject: [PATCH 09/18] Stage 2 S2-2: Add trace_v2 multi-table trace & fix
  TPC-C D_NEXT_O_ID and NewOrder init bugs
 
 ---

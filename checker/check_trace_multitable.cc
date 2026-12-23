@@ -947,52 +947,93 @@ int main(int argc, char* argv[]) {
   // scan_tx (D -> scan_tx); symmetrically if scan_tx ->* D, and no earlier
   // death precedes scan_tx when birth==0, etc. For single-interval [B, D]
   // (e.g. inserted once by B, deleted once by D):
-  //   - if B ->* scan_tx, add D -> scan_tx (since scan missed key, D must have
-  //     deleted it before scan_tx!)
-  //   - if scan_tx ->* D and B == 0, impossible (already handled by unique_deleter)
-  // For multi-interval keys, we also verify in Step 10b on the topological
-  // order when constrained.
-  // Specifically, for single-interval [B != 0, D != 0], B ->* S implies D -> S,
-  // and S ->* B is already consistent; if B ->* S AND S ->* D, adding D -> S
-  // immediately exposes the PHANTOM cycle B ->* S ->* D -> S!
+  // 10a. Resolve multi-transition (insert+delete, including multi-interval
+  // re-insertions) unseen-key constraints via fixed-point reachability closure:
+  // For ANY life interval [B, D] of an unseen key (with B != 0, B != scan_tx),
+  // if B ->* scan_tx holds in the DSG, then in every topological order
+  // extending the DSG we have B < scan_tx; since scan_tx missed the key, it
+  // cannot fall inside [B, D], so D == 0 is an immediate PHANTOM_WR violation
+  // and D != 0 forces D < scan_tx (edge D -> scan_tx).
+  std::size_t multi_interval_deferred = 0;
+  for (const auto& dc : deferred_checks) {
+    if (dc.intervals.size() > 1) ++multi_interval_deferred;
+  }
   if (!deferred_checks.empty()) {
-    // Check direct/transitive reachability from B to scan_tx for single [B, D]
-    // intervals using BFS per distinct birth_tx among deferred checks.
-    std::unordered_map<std::uint32_t, std::vector<std::size_t>> by_birth;
+    struct ScanBirthTarget {
+      std::size_t dc_idx;
+      std::uint32_t birth_node;
+      std::uint64_t death_tx;
+      bool fired = false;
+    };
+    std::unordered_map<std::uint32_t, std::vector<ScanBirthTarget>> by_scan;
     for (std::size_t idx = 0; idx < deferred_checks.size(); ++idx) {
       const auto& dc = deferred_checks[idx];
-      if (dc.intervals.size() == 1 && dc.intervals[0].birth_tx != 0 &&
-          dc.intervals[0].death_tx != 0) {
-        by_birth[node_of_tx.at(dc.intervals[0].birth_tx)].push_back(idx);
+      const std::uint32_t s_node = node_of_tx.at(dc.scan_tx);
+      for (const auto& iv : dc.intervals) {
+        if (iv.birth_tx != 0 && iv.birth_tx != dc.scan_tx) {
+          by_scan[s_node].push_back(
+              {idx, node_of_tx.at(iv.birth_tx), iv.death_tx, false});
+        }
       }
     }
-    std::vector<std::uint32_t> vis_stamp(committed_tx_indices.size(), 0);
+
+    const std::size_t n_committed = committed_tx_indices.size();
+    std::vector<std::vector<std::uint32_t>> rev_adj(n_committed);
+    for (std::size_t u = 0; u < n_committed; ++u) {
+      for (const Edge& e : adj[u]) {
+        rev_adj[e.to].push_back(static_cast<std::uint32_t>(u));
+      }
+    }
+
+    std::vector<std::uint32_t> vis_stamp(n_committed, 0);
     std::uint32_t cur_stamp = 0;
     std::queue<std::uint32_t> bfs;
-    for (const auto& [b_node, check_indices] : by_birth) {
-      ++cur_stamp;
-      vis_stamp[b_node] = cur_stamp;
-      bfs.push(b_node);
-      while (!bfs.empty()) {
-        std::uint32_t u = bfs.front();
-        bfs.pop();
-        for (const Edge& e : adj[u]) {
-          if (vis_stamp[e.to] != cur_stamp) {
-            vis_stamp[e.to] = cur_stamp;
-            bfs.push(e.to);
+
+    for (int iter = 0; iter < 4; ++iter) {
+      bool added_any = false;
+      for (auto& [s_node, targets] : by_scan) {
+        bool has_unfired = false;
+        for (const auto& bt : targets) {
+          if (!bt.fired) {
+            has_unfired = true;
+            break;
+          }
+        }
+        if (!has_unfired) continue;
+
+        ++cur_stamp;
+        vis_stamp[s_node] = cur_stamp;
+        bfs.push(s_node);
+        while (!bfs.empty()) {
+          std::uint32_t u = bfs.front();
+          bfs.pop();
+          for (std::uint32_t pred : rev_adj[u]) {
+            if (vis_stamp[pred] != cur_stamp) {
+              vis_stamp[pred] = cur_stamp;
+              bfs.push(pred);
+            }
+          }
+        }
+        for (auto& bt : targets) {
+          if (!bt.fired && vis_stamp[bt.birth_node] == cur_stamp) {
+            bt.fired = true;
+            const auto& dc = deferred_checks[bt.dc_idx];
+            if (bt.death_tx == 0) {
+              return failViolation(
+                  "PHANTOM_WR",
+                  "Scan tx" + std::to_string(dc.scan_tx) +
+                      " depends on inserter of non-deleted interval on key=" +
+                      toHex(dc.skey.raw_key));
+            }
+            if (bt.death_tx != dc.scan_tx) {
+              addEdge(bt.death_tx, dc.scan_tx, EdgeKind::PhantomWR, dc.skey);
+              rev_adj[s_node].push_back(node_of_tx.at(bt.death_tx));
+              added_any = true;
+            }
           }
         }
       }
-      for (std::size_t idx : check_indices) {
-        const auto& dc = deferred_checks[idx];
-        const std::uint32_t s_node = node_of_tx.at(dc.scan_tx);
-        if (vis_stamp[s_node] == cur_stamp) {
-          // B ->* scan_tx holds, and scan_tx did NOT observe key, so D must
-          // serialize before scan_tx!
-          addEdge(dc.intervals[0].death_tx, dc.scan_tx, EdgeKind::PhantomWR,
-                  dc.skey);
-        }
-      }
+      if (!added_any) break;
     }
   }
 
@@ -1159,6 +1200,7 @@ int main(int argc, char* argv[]) {
             << "): committed_txs=" << n_nodes
             << " aborted_txs=" << aborted_tx_ids.size()
             << " keys=" << chains.size() << " dsg_edges=" << edge_count
+            << " multi_interval_checks=" << multi_interval_deferred
             << std::endl;
   return 0;
 }

@@ -1,7 +1,7 @@
 From b53718af2f8ba486c8d49ac44c708810e27aabc5 Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 06:58:49 +0900
-Subject: [PATCH 06/17] Step 13 prep: Add toggleable first/retry attempt
+Subject: [PATCH 06/18] Step 13 prep: Add toggleable first/retry attempt
  duration recording (-ycsb_record_attempt_timings)
 
 ---

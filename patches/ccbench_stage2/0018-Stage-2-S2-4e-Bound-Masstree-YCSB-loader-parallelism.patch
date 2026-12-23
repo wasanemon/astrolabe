@@ -1,0 +1,131 @@
+From 76432b8f98d930ee09f768a3205e7715bbb6ae5d Mon Sep 17 00:00:00 2001
+From: wasanemon <miyayu@keio.jp>
+Date: Wed, 23 Dec 2026 23:39:58 +0900
+Subject: [PATCH 18/18] Stage 2 S2-4e: Bound Masstree/YCSB loader parallelism,
+ guard BoMB quit invalid status, init TPC-C fields
+
+---
+ cmake/ThirdParty.cmake              |  2 +-
+ common/util.cc                      | 15 ++++++++++++++-
+ include/bomb.hh                     |  4 ++++
+ include/tpcc/tpcc_tx_neworder.hh    |  5 ++++-
+ include/tpcc/tpcc_tx_orderstatus.hh |  4 +++-
+ include/tpcc/tpcc_tx_payment.hh     |  4 +++-
+ 6 files changed, 29 insertions(+), 5 deletions(-)
+
+diff --git a/cmake/ThirdParty.cmake b/cmake/ThirdParty.cmake
+index 06c449d..a7fdccc 100644
+--- a/cmake/ThirdParty.cmake
++++ b/cmake/ThirdParty.cmake
+@@ -68,7 +68,7 @@ add_custom_command(
+   COMMAND ${CMAKE_COMMAND} -E echo "Building masstree (libkohler_masstree_json.a)"
+   COMMAND ./bootstrap.sh
+   COMMAND ./configure --disable-assertions
+-  COMMAND make -j CXXFLAGS=-g\ -W\ -Wall\ -O3\ -fPIC
++  COMMAND make -j 8 CXXFLAGS=-g\ -W\ -Wall\ -O3\ -fPIC
+   COMMAND ar cr libkohler_masstree_json.a ${_masstree_objs}
+   COMMAND ranlib libkohler_masstree_json.a
+   WORKING_DIRECTORY "${masstree_SOURCE_DIR}"
+diff --git a/common/util.cc b/common/util.cc
+index 83ab668..33b0121 100644
+--- a/common/util.cc
++++ b/common/util.cc
+@@ -1,5 +1,8 @@
+ 
+ #include "./../include/atomic_wrapper.hh"
++#ifdef Linux
++#include "./../include/cpu.hh"
++#endif // Linux
+ #include "./../include/util.hh"
+ 
+ bool chkSpan(struct timeval& start, struct timeval& stop, long threshold) {
+@@ -17,7 +20,17 @@ size_t decideParallelBuildNumber(size_t tuple_num) {
+   if (tuple_num < 1000) return 1;
+ 
+   // else
+-  for (size_t i = std::thread::hardware_concurrency(); i > 0; --i) {
++  // At most 16 loader threads, and never more than the CPUs this process may
++  // run on: hardware_concurrency() counts every CPU of the machine, also the
++  // ones outside the cpuset (e.g. a 24-CPU PBS chunk on a 96-CPU node).
++#ifdef Linux
++  const size_t max_th = std::min<size_t>(16, kInitialAllowedCpus.size());
++#else
++  const size_t max_th = std::min<size_t>(
++      16, std::max<size_t>(1, std::thread::hardware_concurrency()));
++#endif // Linux
++  // The largest thread count that splits the table evenly.
++  for (size_t i = max_th; i > 0; --i) {
+     if (tuple_num % i == 0) { return i; }
+     if (i == 1) ERR;
+   }
+diff --git a/include/bomb.hh b/include/bomb.hh
+index 37c0fa4..d1bdb1f 100644
+--- a/include/bomb.hh
++++ b/include/bomb.hh
+@@ -1201,6 +1201,10 @@ public:
+         break;
+     }
+ 
++    // L1 saw quit_ during its long read phase: it has already called
++    // tx.abort() and marked itself invalid, so there is nothing to commit.
++    if (tx.status_ == TransactionStatus::invalid) return;
++
+     if (tx.status_ == TransactionStatus::aborted) {
+       tx.abort();
+       // storeRelease: other threads read these counters with loadAcquire.
+diff --git a/include/tpcc/tpcc_tx_neworder.hh b/include/tpcc/tpcc_tx_neworder.hh
+index a343e8a..114d070 100644
+--- a/include/tpcc/tpcc_tx_neworder.hh
++++ b/include/tpcc/tpcc_tx_neworder.hh
+@@ -218,7 +218,9 @@ bool get_and_update_stock(TxExecutor& tx, uint16_t ol_supply_w_id,
+ 
+   int32_t s_quantity = old_sto.S_QUANTITY;
+   int32_t quantity = s_quantity - ol_quantity;
+-  if (s_quantity <= ol_quantity + 10) quantity += 91;
++  // TPC-C 2.4.2.2: 91 is added unless S_QUANTITY exceeds OL_QUANTITY by 10 or
++  // more.
++  if (s_quantity < ol_quantity + 10) quantity += 91;
+   new_sto.S_QUANTITY = quantity;
+ 
+   // Copy out before std::move consumes s_obj.
+@@ -254,6 +256,7 @@ bool insert_orderline(TxExecutor& tx, uint32_t o_id, uint8_t d_id,
+   new_ol.OL_NUMBER = ol_num;
+   new_ol.OL_I_ID = ol_i_id;
+   new_ol.OL_SUPPLY_W_ID = ol_supply_w_id;
++  new_ol.OL_DELIVERY_D = 0; // null until the Delivery transaction sets it
+   new_ol.OL_QUANTITY = ol_quantity;
+   new_ol.OL_AMOUNT = ol_amount;
+   auto pick_sdist = [&]() -> const char* {
+diff --git a/include/tpcc/tpcc_tx_orderstatus.hh b/include/tpcc/tpcc_tx_orderstatus.hh
+index 163501d..5a2d387 100644
+--- a/include/tpcc/tpcc_tx_orderstatus.hh
++++ b/include/tpcc/tpcc_tx_orderstatus.hh
+@@ -89,7 +89,9 @@ template <typename TxExecutor, typename TxStatus, typename Tuple>
+ bool run_order_status(TxExecutor& tx, TPCCQuery::OrderStatus* query) {
+   uint16_t w_id = query->w_id;
+   uint8_t d_id = query->d_id;
+-  uint32_t c_id = query->c_id;
++  // A by-last-name query never sets query->c_id; c_id is taken from the
++  // customer row below.
++  uint32_t c_id = query->by_last_name ? 0 : query->c_id;
+ 
+   SimpleKey<8> key;
+   if (query->by_last_name) {
+diff --git a/include/tpcc/tpcc_tx_payment.hh b/include/tpcc/tpcc_tx_payment.hh
+index a5506c8..18cf161 100644
+--- a/include/tpcc/tpcc_tx_payment.hh
++++ b/include/tpcc/tpcc_tx_payment.hh
+@@ -246,7 +246,9 @@ bool run_payment(TxExecutor& tx, TPCCQuery::Payment* query,
+   uint16_t w_id = query->w_id;
+   uint16_t c_w_id = query->c_w_id;
+   uint8_t d_id = query->d_id;
+-  uint32_t c_id = query->c_id;
++  // A by-last-name query never sets query->c_id; get_and_update_customer()
++  // fills c_id in from the customer row.
++  uint32_t c_id = query->by_last_name ? 0 : query->c_id;
+   uint8_t c_d_id = query->c_d_id;
+   double h_amount = query->h_amount;
+ 
+-- 
+2.34.1
+

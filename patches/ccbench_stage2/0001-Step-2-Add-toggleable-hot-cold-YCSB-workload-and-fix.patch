@@ -1,7 +1,7 @@
 From 596f710370cc15d37fe29f010ad7e97a6c6e732e Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 00:12:53 +0900
-Subject: [PATCH 01/17] Step 2: Add toggleable hot/cold YCSB workload and fix
+Subject: [PATCH 01/18] Step 2: Add toggleable hot/cold YCSB workload and fix
  WAL buffer bound for VAL_SIZE=8
 
 ---

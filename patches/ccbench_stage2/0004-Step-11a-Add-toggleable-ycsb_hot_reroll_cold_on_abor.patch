@@ -1,7 +1,7 @@
 From a7b27a268c45333b08b51de26acebd328505a470 Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 05:55:43 +0900
-Subject: [PATCH 04/17] Step 11a: Add toggleable ycsb_hot_reroll_cold_on_abort
+Subject: [PATCH 04/18] Step 11a: Add toggleable ycsb_hot_reroll_cold_on_abort
  option
 
 ---

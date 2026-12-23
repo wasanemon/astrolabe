@@ -1,7 +1,7 @@
 # 段階2 汎用 5 改造（全 32 通り）最終 HEAD 正しさ検査・測定前監査記録
 
-最終更新: 2026-12-23  
-対象 `ccbench` ブランチ / HEAD: `astrolabe-main` @ `2a0ed9646fd0f448879f187b9a007ddfeebe4b61`（パッチ一式: [patches/ccbench_stage2/](../../patches/ccbench_stage2/)）  
+最終更新: 2026-12-24  
+全 128 トレース検査 `ccbench` HEAD: `astrolabe-main` @ `2a0ed9646fd0f448879f187b9a007ddfeebe4b61`（その後 `0017` cpuset 対応および `0018` ローダ並列上限・未初期化変数初期化のみを加えた測定用最終 HEAD `76432b8f98d930ee09f768a3205e7715bbb6ae5d` に対しては、非ゼロ開始 cpuset `taskset -c 24-35` 下で `ABCDE` 4 機構すべて再検査を実施：[abcde_head_76432b8_check.tsv](./abcde_head_76432b8_check.tsv)；パッチ一式: [patches/ccbench_stage2/](../../patches/ccbench_stage2/)）  
 検査器: [checker/check_trace_multitable.cc](../../checker/check_trace_multitable.cc)（単体負例テスト 8 種: [checker/self_test_multitable.py](../../checker/self_test_multitable.py)）  
 再現スクリプト: [audit/run_stage2_final_head_audit.py](../../audit/run_stage2_final_head_audit.py), [scripts/stage2_workload_cli.py](../../scripts/stage2_workload_cli.py)  
 Checkpoint 1 外部監査記録: [astra63_checkpoint1_audit.md](../stage2_checkpoint1_audit/astra63_checkpoint1_audit.md), [fable52_checkpoint1_audit.md](../stage2_checkpoint1_audit/fable52_checkpoint1_audit.md)

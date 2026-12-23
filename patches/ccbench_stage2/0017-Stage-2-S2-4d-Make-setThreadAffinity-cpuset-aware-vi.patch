@@ -1,7 +1,7 @@
 From ab379335cc65427eed2a956349c7a6b94133c53b Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 23:17:02 +0900
-Subject: [PATCH 17/17] Stage 2 S2-4d: Make setThreadAffinity cpuset-aware via
+Subject: [PATCH 17/18] Stage 2 S2-4d: Make setThreadAffinity cpuset-aware via
  initial sched_getaffinity mask
 
 ---

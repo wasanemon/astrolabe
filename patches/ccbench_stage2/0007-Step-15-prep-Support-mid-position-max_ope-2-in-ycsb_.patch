@@ -1,7 +1,7 @@
 From 3ebad0c150914f9f4d6eaef0f55454c1a82527ea Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 07:03:19 +0900
-Subject: [PATCH 07/17] Step 15 prep: Support mid position (max_ope / 2) in
+Subject: [PATCH 07/18] Step 15 prep: Support mid position (max_ope / 2) in
  ycsb_hot_pos
 
 ---

@@ -1,7 +1,7 @@
 From c7ce1eb1f8beccd75a1acb5595154ad14c5608f4 Mon Sep 17 00:00:00 2001
 From: wasanemon <miyayu@keio.jp>
 Date: Wed, 23 Dec 2026 17:57:54 +0900
-Subject: [PATCH 08/17] Stage 2 S2-1: Fix TPC-C and BoMB retry, OrderLine
+Subject: [PATCH 08/18] Stage 2 S2-1: Fix TPC-C and BoMB retry, OrderLine
  index, loader bounds, and BoM leaf bugs
 
 ---
